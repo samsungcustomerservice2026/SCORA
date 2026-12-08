@@ -1,7 +1,6 @@
 /**
- * Dashboard ladder quarter keys — only periods with real uploaded results.
- * Prevents unfinished Q4 (empty placeholders / winners-only configs) from
- * appearing on MX Engineers / DA / AV quarterly navigators.
+ * Dashboard ladder quarter keys — only periods with real uploaded engineer results.
+ * Empty Q4 (no Final / no engineer codes) must never appear on MX Engineers.
  */
 
 function normalizeYearKey(y) {
@@ -14,26 +13,6 @@ function normalizeYearKey(y) {
     const v = parseInt(s, 10);
     return v >= 0 && v <= 99 ? (v < 50 ? `20${s.padStart(2, '0')}` : `19${s}`) : null;
   }
-  return null;
-}
-
-function getQuarterFromMonth(monthName) {
-  if (monthName === undefined || monthName === null || monthName === '') return null;
-  if (typeof monthName === 'number' && monthName >= 1 && monthName <= 12) {
-    return `Q${Math.floor((monthName - 1) / 3) + 1}`;
-  }
-  const raw = String(monthName).trim();
-  if (/^Q[1-4]$/i.test(raw)) return raw.toUpperCase();
-  const m = raw.toLowerCase();
-  if (['january', 'february', 'march', 'jan', 'feb', 'mar'].includes(m)) return 'Q1';
-  if (['april', 'may', 'june', 'apr', 'jun'].includes(m)) return 'Q2';
-  if (['july', 'august', 'september', 'jul', 'aug', 'sep', 'sept'].includes(m)) return 'Q3';
-  if (['october', 'november', 'december', 'oct', 'nov', 'dec'].includes(m)) return 'Q4';
-  const idx = [
-    'january', 'february', 'march', 'april', 'may', 'june',
-    'july', 'august', 'september', 'october', 'november', 'december',
-  ].indexOf(m);
-  if (idx >= 0) return `Q${Math.floor(idx / 3) + 1}`;
   return null;
 }
 
@@ -52,13 +31,12 @@ export function quarterBlockHasResults(block) {
     const metrics = block.metrics || {};
     return Object.values(metrics).some((v) => v != null && Number.isFinite(Number(v)));
   }
-  // present missing/undefined + no scores → unfinished placeholder (common for empty Q4)
   return false;
 }
 
 /**
  * Legacy month/quarter rows need a real TCS / evaluation score.
- * Template KPI strings (examScore:"80") with tcsScore 0 must NOT invent unfinished Q4.
+ * Template KPI strings with tcsScore 0 must NOT invent unfinished Q4.
  */
 export function legacyRowHasResults(row) {
   if (!row || typeof row !== 'object') return false;
@@ -80,15 +58,29 @@ export function legacyMonthToQuarter(monthName) {
 }
 
 /**
+ * Real TCS engineer codes are numeric (e.g. 7886002522).
+ * Names / placeholders like "MAHMOUD" must not open a ladder quarter.
+ */
+export function hasDashboardEngineerCode(row) {
+  const code = String(row?.code || row?.engineerCode || '').trim();
+  return /^\d{6,}$/.test(code);
+}
+
+function sortQuarterKeysLatestFirst(keys) {
+  return [...keys]
+    .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
+    .sort((a, b) => {
+      const [qa, ya] = a.split('-');
+      const [qb, yb] = b.split('-');
+      if (parseInt(yb, 10) !== parseInt(ya, 10)) return parseInt(yb, 10) - parseInt(ya, 10);
+      return parseInt(qb.replace('Q', ''), 10) - parseInt(qa.replace('Q', ''), 10);
+    });
+}
+
+/**
  * Collect ladder quarter keys (latest-first).
- * @param {object[]} engineers
- * @param {{
- *   isTcsMode?: boolean,
- *   appMode?: string,
- *   product?: string,
- *   mxRole?: string,
- *   winnersConfigs?: object[],
- * }} [opts]
+ * A quarter is included only when at least one row with a real engineer code
+ * has uploaded results for that quarter — empty Q4 cells stay hidden.
  */
 export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
   const {
@@ -99,8 +91,12 @@ export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
     winnersConfigs = [],
   } = opts;
 
-  const seen = new Set();
+  /** @type {Map<string, number>} */
+  const codedCounts = new Map();
+  const bump = (key) => codedCounts.set(key, (codedCounts.get(key) || 0) + 1);
+
   (engineers || []).forEach((e) => {
+    if (!hasDashboardEngineerCode(e)) return;
     const yk = normalizeYearKey(e?.year);
     if (!yk) return;
 
@@ -110,27 +106,27 @@ export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
         const q = String(qk || '').toUpperCase();
         if (!/^Q[1-4]$/.test(q)) return;
         if (quarterBlockHasResults(quarterMap[qk] || quarterMap[q])) {
-          seen.add(`${q}-${yk}`);
+          bump(`${q}-${yk}`);
         }
       });
-      // Do not invent quarters from stale top-level month/quarter on unified docs.
       return;
     }
 
-    // Junk / incomplete legacy rows (month=November, tcsScore=0) must not open unfinished Q4.
     if (!legacyRowHasResults(e)) return;
 
     if (e?.month) {
       const q = legacyMonthToQuarter(e.month);
-      if (q && /^Q[1-4]$/.test(q)) seen.add(`${q}-${yk}`);
+      if (q && /^Q[1-4]$/.test(q)) bump(`${q}-${yk}`);
     }
     let qf = String(e?.quarter || '').toUpperCase().replace(/\s/g, '');
     if (/^[1-4]$/.test(qf)) qf = `Q${qf}`;
-    if (/^Q[1-4]$/.test(qf)) seen.add(`${qf}-${yk}`);
+    if (/^Q[1-4]$/.test(qf)) bump(`${qf}-${yk}`);
   });
 
+  const seen = new Set([...codedCounts.keys()].filter((k) => (codedCounts.get(k) || 0) > 0));
+
   // Receptionists / Galaxy may navigate via winners saved before roster upload.
-  // MX Engineers / DA / AV require uploaded results — never open unfinished Q4 from winners alone.
+  // Engineers / DA / AV: never open empty Q4 from winners alone.
   if (isTcsMode) {
     const role = appMode === 'TCS_MX' ? mxRole || 'engineers' : 'engineers';
     const allowWinnersOnlyQuarter = appMode === 'TCS_MX' && role !== 'engineers';
@@ -148,12 +144,5 @@ export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
     }
   }
 
-  return [...seen]
-    .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
-    .sort((a, b) => {
-      const [qa, ya] = a.split('-');
-      const [qb, yb] = b.split('-');
-      if (parseInt(yb, 10) !== parseInt(ya, 10)) return parseInt(yb, 10) - parseInt(ya, 10);
-      return parseInt(qb.replace('Q', ''), 10) - parseInt(qa.replace('Q', ''), 10);
-    });
+  return sortQuarterKeysLatestFirst([...seen]);
 }

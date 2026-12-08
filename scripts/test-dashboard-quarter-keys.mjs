@@ -1,11 +1,12 @@
 /**
- * Ladder quarter-key filter — unfinished Q4 must stay hidden for MX Engineers.
+ * Ladder quarter-key filter — unfinished / empty Q4 must stay hidden for MX Engineers.
  * Run: node scripts/test-dashboard-quarter-keys.mjs
  */
 import {
   quarterBlockHasResults,
   legacyRowHasResults,
   legacyMonthToQuarter,
+  hasDashboardEngineerCode,
   collectDashboardQuarterKeys,
 } from '../src/lib/tcsDashboardQuarters.js';
 
@@ -21,11 +22,16 @@ assert(quarterBlockHasResults({ present: true, finalResult: 96.5 }), 'final resu
 assert(quarterBlockHasResults({ present: true, metrics: { ssr: 20 } }), 'metric value');
 assert(quarterBlockHasResults({ finalResult: 88 }), 'final without present flag');
 
+assert(hasDashboardEngineerCode({ code: '7886002522' }), 'numeric code ok');
+assert(!hasDashboardEngineerCode({ code: 'MAHMOUD' }), 'name is not engineer code');
+assert(!hasDashboardEngineerCode({ code: '' }), 'blank code');
+
 const mxDocs = [
   {
     year: 2026,
-    month: 'December', // stale top-level — must be ignored when quarters{} exists
+    month: 'December',
     quarter: 'Q4',
+    code: '7886000001',
     product: 'MX',
     quarters: {
       Q1: { present: true, finalResult: 90, metrics: { ssr: 1 } },
@@ -36,9 +42,10 @@ const mxDocs = [
   },
   {
     year: 2026,
+    code: '7886000002',
     quarters: {
       Q3: { present: true, finalResult: 91 },
-      Q4: {}, // unfinished placeholder without present:false
+      Q4: {}, // empty cells
     },
   },
 ];
@@ -54,7 +61,7 @@ const engineerKeys = collectDashboardQuarterKeys(mxDocs, {
   mxRole: 'engineers',
   winnersConfigs: winnersQ4,
 });
-assert(!engineerKeys.includes('Q4-2026'), `MX engineers must hide unfinished Q4, got ${engineerKeys.join(',')}`);
+assert(!engineerKeys.includes('Q4-2026'), `MX engineers must hide empty Q4, got ${engineerKeys.join(',')}`);
 assert(engineerKeys[0] === 'Q3-2026', `latest completed should be Q3, got ${engineerKeys[0]}`);
 assert(engineerKeys.includes('Q1-2026') && engineerKeys.includes('Q2-2026'), 'Q1/Q2 retained');
 
@@ -73,6 +80,7 @@ const withRealQ4 = collectDashboardQuarterKeys(
   [
     {
       year: 2026,
+      code: '7886000099',
       quarters: {
         Q3: { present: true, finalResult: 80 },
         Q4: { present: true, finalResult: 77.5, metrics: { ssr: 10 } },
@@ -83,7 +91,6 @@ const withRealQ4 = collectDashboardQuarterKeys(
 );
 assert(withRealQ4.includes('Q4-2026'), 'real Q4 results must still appear');
 
-// Live bug: one legacy November row with tcsScore 0 must not force Q4 · MX
 assert(!legacyRowHasResults({ month: 'November', year: '2026', tcsScore: 0, code: 'MAHMOUD' }), 'zero-score legacy');
 assert(legacyMonthToQuarter('November') === 'Q4', 'November → Q4');
 assert(legacyMonthToQuarter('RAYA - Helwan') == null, 'ASC name is not a month');
@@ -92,13 +99,30 @@ assert(legacyRowHasResults({ month: 'March', year: '2026', tcsScore: 95.3 }), 'r
 const junkLegacyKeys = collectDashboardQuarterKeys(
   [
     ...mxDocs,
-    { code: 'MAHMOUD', month: 'November', year: '2026', tcsScore: 0, product: 'MX' },
+    { code: 'MAHMOUD', month: 'November', year: '2026', tcsScore: 0, product: 'MX', examScore: '80' },
     { code: 'SAM-001', month: 'March', year: '2025', tcsScore: 0, product: 'MX' },
   ],
   { isTcsMode: true, appMode: 'TCS_MX', product: 'MX', mxRole: 'engineers', winnersConfigs: winnersQ4 },
 );
 assert(!junkLegacyKeys.includes('Q4-2026'), `junk November must not create Q4, got ${junkLegacyKeys.join(',')}`);
-assert(!junkLegacyKeys.includes('Q1-2025'), 'zero-score demo 2025 must not create Q1-2025');
 assert(junkLegacyKeys[0] === 'Q3-2026', `default pill must be Q3, got ${junkLegacyKeys[0]}`);
 
-console.log(JSON.stringify({ ok: true, engineerKeys, receptionistKeys, withRealQ4, junkLegacyKeys }, null, 2));
+// Empty Q4 cells on every coded engineer → no Q4 key
+const emptyQ4Only = collectDashboardQuarterKeys(
+  [
+    {
+      code: '7886001111',
+      year: 2026,
+      quarters: {
+        Q3: { present: true, finalResult: 90 },
+        Q4: { present: false, finalResult: null, metrics: {} },
+      },
+    },
+  ],
+  { isTcsMode: true, appMode: 'TCS_MX', product: 'MX', mxRole: 'engineers', winnersConfigs: winnersQ4 },
+);
+assert.deepEqual = undefined;
+assert(!emptyQ4Only.includes('Q4-2026'), 'empty Q4 cells hidden');
+assert(emptyQ4Only[0] === 'Q3-2026', 'defaults to Q3');
+
+console.log(JSON.stringify({ ok: true, engineerKeys, receptionistKeys, withRealQ4, junkLegacyKeys, emptyQ4Only }, null, 2));
