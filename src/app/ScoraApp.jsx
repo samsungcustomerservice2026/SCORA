@@ -166,6 +166,8 @@ import {
   collectDashboardQuarterKeys,
   legacyRowHasResults,
   legacyMonthToQuarter,
+  hasDashboardEngineerCode,
+  quarterBlockHasResults,
 } from '../lib/tcsDashboardQuarters';
 import {
   calculateReceptionistScore,
@@ -3918,28 +3920,64 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     });
   }, [isTcsMode, effectiveHofMonth, engineers, appMode, tcsMxRoleTab, resolveScoreForPeriod]);
 
-  // ─── Quarterly: only quarters with real results (hide unfinished Q4 on MX ladder) ─
-  const allQuarterKeys = useMemo(
-    () =>
-      collectDashboardQuarterKeys(engineers, {
-        isTcsMode,
-        appMode,
-        product: resolveTcsDashboardProduct(appMode) || '',
-        mxRole: appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers',
-        winnersConfigs: tcsWinnersConfigs,
-      }),
-    [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs],
-  );
+  // ─── Quarterly: only quarters with real coded engineer results ───────────────
+  // Empty Q4 cells must never appear on MX Engineers (live bug: pill stuck on Q4 · MX).
+  const allQuarterKeys = useMemo(() => {
+    const keys = collectDashboardQuarterKeys(engineers, {
+      isTcsMode,
+      appMode,
+      product: resolveTcsDashboardProduct(appMode) || '',
+      mxRole: appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers',
+      winnersConfigs: tcsWinnersConfigs,
+    });
+    if (!(appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers')) return keys;
+    return keys.filter((k) => {
+      if (!String(k).toUpperCase().startsWith('Q4-')) return true;
+      const year = String(k).split('-')[1];
+      return engineers.some(
+        (e) =>
+          hasDashboardEngineerCode(e) &&
+          normalizeYearKey(e.year) === year &&
+          quarterBlockHasResults(e?.quarters?.Q4 || e?.quarters?.q4),
+      );
+    });
+  }, [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs]);
 
-  const effectiveQuarterKey = selectedQuarterKey || allQuarterKeys[0] || null;
+  const effectiveQuarterKey = useMemo(() => {
+    const preferred =
+      selectedQuarterKey && allQuarterKeys.includes(selectedQuarterKey)
+        ? selectedQuarterKey
+        : allQuarterKeys[0] || null;
+    if (!preferred) return null;
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      String(preferred).toUpperCase().startsWith('Q4-') &&
+      !allQuarterKeys.includes(preferred)
+    ) {
+      return allQuarterKeys[0] || null;
+    }
+    return preferred;
+  }, [selectedQuarterKey, allQuarterKeys, appMode, tcsMxRoleTab]);
+
   const effectiveHomeQuarterKey = useMemo(() => {
     if (homeViewMode === 'QUARTERLY') return effectiveQuarterKey;
     const parsed = parseMonthYearKey(effectiveHofMonth);
     const monthQuarter = getQuarter(parsed.month);
     const yearKey = normalizeYearKey(parsed.year);
+    // Never let a monthly November/December remnant force Q4 on MX Engineers.
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      monthQuarter === 'Q4' &&
+      yearKey &&
+      !allQuarterKeys.includes(`Q4-${yearKey}`)
+    ) {
+      return effectiveQuarterKey;
+    }
     if (monthQuarter && yearKey) return `${monthQuarter}-${yearKey}`;
     return effectiveQuarterKey;
-  }, [homeViewMode, effectiveQuarterKey, effectiveHofMonth]);
+  }, [homeViewMode, effectiveQuarterKey, effectiveHofMonth, appMode, tcsMxRoleTab, allQuarterKeys]);
   const winnersScopeQuarterKey = useMemo(() => {
     if (effectiveHomeQuarterKey && allQuarterKeys.includes(effectiveHomeQuarterKey)) {
       return effectiveHomeQuarterKey;
