@@ -157,6 +157,11 @@ import {
   getDaAvAverageFinal,
 } from '../lib/tcsDaAvUnifiedExcel';
 import {
+  collectDashboardQuarterKeys,
+  legacyRowHasResults,
+  legacyMonthToQuarter,
+} from '../lib/tcsDashboardQuarters';
+import {
   calculateReceptionistScore,
   calculateGalaxyConsultantScore,
   resolveMxRoleDashboardScore,
@@ -3659,14 +3664,20 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
         });
         return;
       }
-      const key = `${e.month}-${e.year}`;
-      if (!seen.has(key) && e.month && e.year) {
+      // Skip junk legacy rows (e.g. month=November with tcsScore 0, or ASC name in month).
+      if (!legacyRowHasResults(e)) return;
+      if (!legacyMonthToQuarter(e.month)) return;
+      const year = normalizeYearKey(e.year);
+      if (!e.month || !year) return;
+      const key = `${e.month}-${year}`;
+      if (!seen.has(key)) {
         seen.add(key);
-        periods.push({ key, month: e.month, year: e.year });
+        periods.push({ key, month: e.month, year });
       }
     });
     return periods.sort((a, b) => {
-      const ya = parseInt(a.year), yb = parseInt(b.year);
+      const ya = parseInt(a.year, 10);
+      const yb = parseInt(b.year, 10);
       if (ya !== yb) return ya - yb;
       return getMonthIndex(a.month) - getMonthIndex(b.month);
     });
@@ -3901,53 +3912,18 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     });
   }, [isTcsMode, effectiveHofMonth, engineers, appMode, tcsMxRoleTab, resolveScoreForPeriod]);
 
-  // ─── Quarterly: all unique quarter keys, sorted latest-first ─────────────────
-  const allQuarterKeys = useMemo(() => {
-    const seen = new Set();
-    engineers.forEach(e => {
-      const yk = normalizeYearKey(e.year);
-      if (!yk) return;
-      if (e.month) {
-        const q = getQuarter(e.month);
-        if (q && /^Q[1-4]$/.test(q)) seen.add(`${q}-${yk}`);
-      }
-      let qf = String(e.quarter || '').toUpperCase().replace(/\s/g, '');
-      if (/^[1-4]$/.test(qf)) qf = `Q${qf}`;
-      if (/^Q[1-4]$/.test(qf)) seen.add(`${qf}-${yk}`);
-      // Unified engineer docs (and any role row with quarters{})
-      Object.keys(e.quarters || {}).forEach((qk) => {
-        const q = String(qk || '').toUpperCase();
-        if (/^Q[1-4]$/.test(q) && e.quarters?.[qk]?.present !== false) {
-          seen.add(`${q}-${yk}`);
-        }
-      });
-    });
-    // Manual dashboard winners often exist for a quarter before roster rows are uploaded.
-    // Include those quarters so Receptionists / Galaxy Consultants can navigate to the saved period.
-    if (isTcsMode) {
-      const product = resolveTcsDashboardProduct(appMode) || '';
-      const mxRole = appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers';
-      tcsWinnersConfigs.forEach((cfg) => {
-        if (!product || String(cfg?.product || '').toUpperCase() !== product) return;
-        if (appMode === 'TCS_MX') {
-          const cfgRole = String(cfg?.mxRole || 'engineers');
-          if (cfgRole !== mxRole) return;
-        }
-        const qk = String(cfg?.quarterKey || '').toUpperCase();
-        if (/^Q[1-4]-\d{4}$/.test(qk) && Array.isArray(cfg?.winners) && cfg.winners.length > 0) {
-          seen.add(qk);
-        }
-      });
-    }
-    return [...seen]
-      .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
-      .sort((a, b) => {
-        const [qa, ya] = a.split('-');
-        const [qb, yb] = b.split('-');
-        if (parseInt(yb, 10) !== parseInt(ya, 10)) return parseInt(yb, 10) - parseInt(ya, 10);
-        return parseInt(qb.replace('Q', ''), 10) - parseInt(qa.replace('Q', ''), 10);
-      });
-  }, [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs]);
+  // ─── Quarterly: only quarters with real results (hide unfinished Q4 on MX ladder) ─
+  const allQuarterKeys = useMemo(
+    () =>
+      collectDashboardQuarterKeys(engineers, {
+        isTcsMode,
+        appMode,
+        product: resolveTcsDashboardProduct(appMode) || '',
+        mxRole: appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers',
+        winnersConfigs: tcsWinnersConfigs,
+      }),
+    [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs],
+  );
 
   const effectiveQuarterKey = selectedQuarterKey || allQuarterKeys[0] || null;
   const effectiveHomeQuarterKey = useMemo(() => {
@@ -3959,18 +3935,26 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     return effectiveQuarterKey;
   }, [homeViewMode, effectiveQuarterKey, effectiveHofMonth]);
   const winnersScopeQuarterKey = useMemo(() => {
-    if (effectiveHomeQuarterKey) return effectiveHomeQuarterKey;
-    if (effectiveQuarterKey) return effectiveQuarterKey;
+    if (effectiveHomeQuarterKey && allQuarterKeys.includes(effectiveHomeQuarterKey)) {
+      return effectiveHomeQuarterKey;
+    }
+    if (effectiveQuarterKey && allQuarterKeys.includes(effectiveQuarterKey)) {
+      return effectiveQuarterKey;
+    }
+    // Prefer latest quarter that actually has uploaded results (never jump to winners-only Q4).
+    if (allQuarterKeys.length) return allQuarterKeys[0];
     if (!isTcsMode) return null;
+    // Alternate MX roles may still resolve winners before roster rows exist.
+    if (!(appMode === 'TCS_MX' && tcsMxRoleTab !== 'engineers')) return null;
     const product = resolveTcsDashboardProduct(appMode) || '';
-    const mxRole = appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers';
+    const mxRole = tcsMxRoleTab;
     const keys = Array.from(winnersConfigMap.keys())
       .filter((k) => isWinnersMapKeyForRole(k, product, mxRole))
       .map((k) => k.split('-').slice(0, 2).join('-'))
       .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
       .sort((a, b) => quarterKeyToIndex(b) - quarterKeyToIndex(a));
     return keys[0] || null;
-  }, [effectiveHomeQuarterKey, effectiveQuarterKey, isTcsMode, winnersConfigMap, appMode, tcsMxRoleTab]);
+  }, [effectiveHomeQuarterKey, effectiveQuarterKey, allQuarterKeys, isTcsMode, winnersConfigMap, appMode, tcsMxRoleTab]);
   const tcsDashboardProduct = resolveTcsDashboardProduct(appMode);
   const resolvedTcsWinnersConfig = useMemo(() => {
     if (!isTcsMode || !tcsDashboardProduct || !winnersScopeQuarterKey) return null;
