@@ -1,9 +1,17 @@
 /**
  * TCS MX unified engineer workbook (MX_Engineer_Performance_Unified_3_Sheets.xlsx).
  * Primary sheet: Engineer_Wide — one row per engineer, Q1–Q4 column blocks.
+ *
+ * Weighted workbooks may also carry trailer columns:
+ *   Q4 2025 Actual (input), Qn Actual, Qn General Total — see tcsMxWeighting.js.
  */
 import * as XLSX from 'xlsx';
 import { DEFAULT_ENGINEER_PHOTO_URL } from '../constants.js';
+import {
+  applyMxWeightingToQuarters,
+  isMxWeightingApplicable,
+  parseNullableScore,
+} from './tcsMxWeighting.js';
 
 export const TCS_MX_UNIFIED_FORMAT = 'unified_wide';
 export const TCS_MX_UNIFIED_WIDE_SHEET = 'Engineer_Wide';
@@ -14,7 +22,20 @@ export const TCS_MX_UNIFIED_TEMPLATE_FILENAME = 'MX_Engineer_Performance_Unified
 export const TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH = `/templates/${TCS_MX_UNIFIED_TEMPLATE_FILENAME}`;
 export const TCS_MX_UNIFIED_QUARTER_KEYS = ['Q1', 'Q2', 'Q3', 'Q4'];
 /** Cache-bust when the checked-in workbook changes. */
-export const TCS_MX_UNIFIED_TEMPLATE_VERSION = 'q3-2026-3sheets';
+export const TCS_MX_UNIFIED_TEMPLATE_VERSION = 'q3-2026-weighted-actual-gt';
+
+/** Trailer columns for Actual vs General Total (weighted methodology). */
+export const TCS_MX_WEIGHTED_TRAILER_HEADERS = [
+  'Q4 2025 Actual (input)',
+  'Q1 Actual',
+  'Q2 Actual',
+  'Q3 Actual',
+  'Q4 Actual',
+  'Q1 General Total',
+  'Q2 General Total',
+  'Q3 General Total',
+  'Q4 General Total',
+];
 
 export const QUARTER_END_MONTH = {
   Q1: 'March',
@@ -218,6 +239,9 @@ export function emptyUnifiedQuarterBlock(notes = '') {
   return {
     present: false,
     finalResult: null,
+    actualResult: null,
+    generalTotal: null,
+    sourceGeneralTotal: null,
     metrics: {},
     notes: notes || '',
   };
@@ -254,20 +278,70 @@ export function listUnifiedQuarterKeys(eng) {
 }
 
 /**
- * Average Final Results across every available quarter (Q1 and/or Q2 and/or Q3 and/or Q4).
- * Missing quarters are skipped — never treated as 0.
+ * Actual Quarterly Result for a quarter (standalone performance).
+ * Prefers explicit actualResult; falls back to pre-blend points / legacy final when needed.
+ */
+export function getUnifiedQuarterActualResult(eng, quarterKey) {
+  const q = String(quarterKey || '').toUpperCase();
+  const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
+  if (!block) return null;
+  const direct = parseNullableScore(block.actualResult);
+  if (direct != null) return direct;
+  const preBlend = parseNullableScore(block.metrics?.totalpointspreblend);
+  if (preBlend != null) return preBlend;
+  // Q1 legacy: Final Result historically equals Actual when no trailer Actual column exists.
+  if (q === 'Q1') {
+    const fr = parseNullableScore(block.finalResult);
+    if (fr != null && parseNullableScore(block.generalTotal) == null) return fr;
+  }
+  return null;
+}
+
+/** Accumulated weighted General Total used for MX winner selection. */
+export function getUnifiedQuarterGeneralTotal(eng, quarterKey) {
+  const q = String(quarterKey || '').toUpperCase();
+  const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
+  if (!block) return null;
+  const gt = parseNullableScore(block.generalTotal);
+  if (gt != null) return gt;
+  // Legacy rows may only have finalResult already equal to GT (post-weight workbooks).
+  if (parseNullableScore(block.actualResult) != null && parseNullableScore(block.finalResult) != null) {
+    const actual = parseNullableScore(block.actualResult);
+    const fr = parseNullableScore(block.finalResult);
+    if (actual != null && fr != null && Math.abs(actual - fr) > 1e-6) return fr;
+  }
+  return parseNullableScore(block.sourceGeneralTotal);
+}
+
+/**
+ * Average Actual Results across every available quarter.
+ * Missing quarters are skipped — never treated as 0. Used for performance history.
  */
 export function getUnifiedAverageFinalResult(eng) {
   const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
   const vals = TCS_MX_UNIFIED_QUARTER_KEYS
-    .map((q) => quarters[q]?.finalResult)
+    .map((q) => getUnifiedQuarterActualResult({ ...eng, quarters }, q))
     .filter((v) => v != null && Number.isFinite(Number(v)))
     .map(Number);
-  if (!vals.length) return null;
+  if (!vals.length) {
+    // Legacy fallback: average finalResult when Actuals were never stored.
+    const legacy = TCS_MX_UNIFIED_QUARTER_KEYS
+      .map((q) => quarters[q]?.finalResult)
+      .filter((v) => v != null && Number.isFinite(Number(v)))
+      .map(Number);
+    if (!legacy.length) return null;
+    return Number((legacy.reduce((a, b) => a + b, 0) / legacy.length).toFixed(3));
+  }
   return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(3));
 }
 
+/**
+ * Display / history score for a quarter: Actual first, then legacy Final Result.
+ * Winner ranking must use getUnifiedQuarterGeneralTotal instead.
+ */
 export function getUnifiedQuarterFinalResult(eng, quarterKey) {
+  const actual = getUnifiedQuarterActualResult(eng, quarterKey);
+  if (actual != null) return actual;
   const q = String(quarterKey || '').toUpperCase();
   const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
   if (!block) return null;
@@ -281,28 +355,80 @@ export function engineerHasQuarter(eng, quarterKey) {
   const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
   if (!block) return false;
   if (block.present) return true;
+  if (block.actualResult != null && Number.isFinite(Number(block.actualResult))) return true;
+  if (block.generalTotal != null && Number.isFinite(Number(block.generalTotal))) return true;
   return block.finalResult != null && Number.isFinite(Number(block.finalResult));
 }
 
-/** Latest available quarter that has a numeric Final Result (prefers Q3 over Q2 when both exist). */
+/** Latest available quarter that has a numeric Actual (or legacy Final). */
 export function pickLatestQuarterWithFinal(eng) {
   const keys = listPresentQuarters(eng);
   for (let i = keys.length - 1; i >= 0; i -= 1) {
     const q = keys[i];
-    if (getUnifiedQuarterFinalResult(eng, q) != null) return q;
+    if (getUnifiedQuarterActualResult(eng, q) != null || getUnifiedQuarterFinalResult(eng, q) != null) return q;
   }
   return keys[keys.length - 1] || null;
 }
 
-/** Recompute TCS / evaluation fields from available quarter finals (null when none — never 0). */
-export function recomputeUnifiedDerivedScores(eng) {
+/**
+ * Ensure Actual/General Total fields are populated and MX weighting is applied.
+ * Safe to call repeatedly; DA/AV products are left untouched by the weighting module.
+ */
+export function ensureMxWeightedQuarterScores(eng) {
   const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
-  const avg = getUnifiedAverageFinalResult({ ...eng, quarters });
-  const latest = pickLatestQuarterWithFinal({ ...eng, quarters }) || 'Q1';
+  const product = String(eng?.product || 'MX').toUpperCase();
+
+  // Backfill Actual from metrics / legacy Final when trailer columns were absent.
+  for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+    const block = { ...quarters[q] };
+    if (parseNullableScore(block.actualResult) == null) {
+      const preBlend = parseNullableScore(block.metrics?.totalpointspreblend);
+      if (preBlend != null) {
+        block.actualResult = preBlend;
+      } else if (
+        parseNullableScore(block.generalTotal) == null &&
+        parseNullableScore(block.sourceGeneralTotal) == null
+      ) {
+        // Legacy docs (pre-weighting): Final Result was the standalone quarterly score.
+        const fr = parseNullableScore(block.finalResult);
+        if (fr != null) block.actualResult = fr;
+      }
+    }
+    quarters[q] = block;
+  }
+
+  if (!isMxWeightingApplicable(product)) {
+    return { ...eng, quarters };
+  }
+
+  const sourceGeneralTotals = {};
+  for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+    sourceGeneralTotals[q] = quarters[q]?.sourceGeneralTotal ?? null;
+  }
+
+  const { quarters: weighted, discrepancies } = applyMxWeightingToQuarters({
+    quarters,
+    priorYearQ4Actual: eng?.priorYearQ4Actual ?? null,
+    product,
+    sourceGeneralTotals,
+  });
+
   return {
     ...eng,
+    quarters: normalizeUnifiedQuarters(weighted),
+    weightingDiscrepancies: discrepancies,
+  };
+}
+
+/** Recompute TCS / evaluation fields from available Actuals (null when none — never 0). */
+export function recomputeUnifiedDerivedScores(eng) {
+  let next = { ...eng, quarters: normalizeUnifiedQuarters(eng?.quarters || {}) };
+  next = ensureMxWeightedQuarterScores(next);
+  const avg = getUnifiedAverageFinalResult(next);
+  const latest = pickLatestQuarterWithFinal(next) || 'Q1';
+  return {
+    ...next,
     format: TCS_MX_UNIFIED_FORMAT,
-    quarters,
     engineerEvaluation: avg,
     tcsScore: avg,
     finalResultAvg: avg,
@@ -334,10 +460,16 @@ export function flattenQuarterForDisplay(quarterBlock) {
     }
     return null;
   };
+  const actual = parseNullableScore(quarterBlock.actualResult)
+    ?? pick('totalpointspreblend')
+    ?? null;
+  const generalTotal = parseNullableScore(quarterBlock.generalTotal);
   return {
     finalResult: quarterBlock.finalResult,
-    engineerEvaluation: quarterBlock.finalResult,
-    tcsScore: pick('tcsscore') ?? quarterBlock.finalResult,
+    actualResult: actual,
+    generalTotal,
+    engineerEvaluation: actual ?? quarterBlock.finalResult,
+    tcsScore: pick('tcsscore') ?? actual ?? quarterBlock.finalResult,
     ssrScore: pick('ssr', 'ssrpercent'),
     ssrPoints: pick('ssrscore'),
     rrrScore: pick('rrr90', 'rrr90percent', 'rrr30', 'rrr30percent'),
@@ -393,7 +525,7 @@ export function getUnifiedQuarterKpiCards(quarterKey, flat) {
 
 /**
  * Merge incoming quarters onto an existing engineer doc.
- * Protects Q1/Q2 Final Results from silent overwrite when both sides have a numeric final.
+ * Protects Q1/Q2 Actual / Final / General Total from silent overwrite when both sides have numeric scores.
  */
 export function mergeUnifiedMxQuarters(existingQuarters = {}, incomingQuarters = {}, options = {}) {
   const protect = options.protectQuarters || MX_HISTORICAL_PROTECTED_QUARTERS;
@@ -407,18 +539,22 @@ export function mergeUnifiedMxQuarters(existingQuarters = {}, incomingQuarters =
     const prev = existingQuarters?.[q] || existingQuarters?.[rawQ];
 
     if (protect.includes(q) && prev?.present) {
-      const prevFinal = prev.finalResult;
-      const nextFinal = incoming.finalResult;
+      const prevActual = parseNullableScore(prev.actualResult) ?? parseNullableScore(prev.finalResult);
+      const nextActual = parseNullableScore(incoming.actualResult) ?? parseNullableScore(incoming.finalResult);
       const bothNumeric =
-        prevFinal != null &&
-        nextFinal != null &&
-        Number.isFinite(Number(prevFinal)) &&
-        Number.isFinite(Number(nextFinal));
-      if (bothNumeric && Math.abs(Number(prevFinal) - Number(nextFinal)) > tolerance) {
+        prevActual != null &&
+        nextActual != null &&
+        Number.isFinite(Number(prevActual)) &&
+        Number.isFinite(Number(nextActual));
+      if (bothNumeric && Math.abs(Number(prevActual) - Number(nextActual)) > tolerance) {
         conflicts.push({
           quarter: q,
-          existingFinal: Number(prevFinal),
-          incomingFinal: Number(nextFinal),
+          existingFinal: Number(prevActual),
+          incomingFinal: Number(nextActual),
+          existingActual: parseNullableScore(prev.actualResult),
+          incomingActual: parseNullableScore(incoming.actualResult),
+          existingGeneralTotal: parseNullableScore(prev.generalTotal),
+          incomingGeneralTotal: parseNullableScore(incoming.generalTotal),
           action: 'preserved_existing',
         });
         merged[q] = prev;
@@ -640,13 +776,62 @@ export function formatUnifiedKpiValue(card) {
   return n.toFixed(1);
 }
 
+/**
+ * Classify non-prefixed trailer headers (Actual / General Total / prior-year Q4).
+ * Prefers more specific General Total labels (corrected > recalculated > historical > previous).
+ */
+function classifyWeightedTrailerHeader(rawHeader) {
+  const raw = String(rawHeader || '').trim();
+  if (!raw) return null;
+  const n = normalizeHeader(raw);
+
+  if (
+    n === 'q42025actualinput' ||
+    n === 'q42025actual' ||
+    (n.includes('q42025') && n.includes('actual')) ||
+    (n.includes('prior') && n.includes('q4') && n.includes('actual'))
+  ) {
+    return { kind: 'priorYearQ4Actual', rank: 1 };
+  }
+
+  const qMatch = n.match(/^q([1-4])/);
+  if (!qMatch) return null;
+  const quarter = `Q${qMatch[1]}`;
+
+  if (n.includes('generaltotal') || (n.includes('general') && n.includes('total'))) {
+    let rank = 1;
+    if (n.includes('corrected')) rank = 40;
+    else if (n.includes('recalculated')) rank = 30;
+    else if (n.includes('historical')) rank = 20;
+    else if (n.includes('previous')) rank = 10;
+    return { kind: 'generalTotal', quarter, rank };
+  }
+
+  // "Q1 Actual (available source)" / "Q2 Actual" — exclude component columns like "Q3: Q1 x 5%"
+  if (n.includes('actual') && !n.includes('x5') && !n.includes('x20') && !n.includes('x25') && !n.includes('x75')) {
+    // Avoid matching "Q3 source Q1 input" style — those are audit inputs, not Actual columns.
+    if (n.includes('source') && n.includes('input')) return null;
+    return { kind: 'actual', quarter, rank: n.includes('available') ? 2 : 1 };
+  }
+
+  return null;
+}
+
 function detectWideHeaderRow(rows, maxScan = 30) {
   let best = { row: -1, score: 0, cols: null };
   for (let i = 0; i < Math.min(rows.length, maxScan); i++) {
     const r = rows[i] || [];
     let hasCode = false;
     let quarterCols = 0;
-    const colMap = { general: {}, quarters: {} };
+    const colMap = {
+      general: {},
+      quarters: {},
+      weighted: {
+        priorYearQ4Actual: null,
+        actual: {},
+        generalTotal: {},
+      },
+    };
     for (let j = 0; j < r.length; j++) {
       const raw = String(r[j] || '').trim();
       if (!raw) continue;
@@ -667,6 +852,25 @@ function detectWideHeaderRow(rows, maxScan = 30) {
           colMap.quarters[pq.quarter][slugMetric(pq.metric)] = { index: j, label: pq.metric };
           if (slugMetric(pq.metric) === 'finalresult') {
             colMap.quarters[pq.quarter].__finalResult = { index: j, label: pq.metric };
+          }
+          continue;
+        }
+        const trailer = classifyWeightedTrailerHeader(raw);
+        if (!trailer) continue;
+        if (trailer.kind === 'priorYearQ4Actual') {
+          const prev = colMap.weighted.priorYearQ4Actual;
+          if (!prev || trailer.rank >= (prev.rank || 0)) {
+            colMap.weighted.priorYearQ4Actual = { index: j, label: raw, rank: trailer.rank };
+          }
+        } else if (trailer.kind === 'actual') {
+          const prev = colMap.weighted.actual[trailer.quarter];
+          if (!prev || trailer.rank >= (prev.rank || 0)) {
+            colMap.weighted.actual[trailer.quarter] = { index: j, label: raw, rank: trailer.rank };
+          }
+        } else if (trailer.kind === 'generalTotal') {
+          const prev = colMap.weighted.generalTotal[trailer.quarter];
+          if (!prev || trailer.rank >= (prev.rank || 0)) {
+            colMap.weighted.generalTotal[trailer.quarter] = { index: j, label: raw, rank: trailer.rank };
           }
         }
       }
@@ -715,25 +919,74 @@ function buildQuarterBlock(rows, rowIdx, quarterKey, metricCols, rowNotes) {
     finalResult = metrics.finalresult;
   }
 
+  const preBlend = parseNullableNumber(metrics.totalpointspreblend);
+  // Standalone Actual: prefer explicit pre-blend points when present (Q2/Q3), else leave null
+  // for trailer/backfill. Never treat Final Result as Actual for Q2+ (Final Result stores GT).
+  let actualResult = null;
+  if (preBlend != null) actualResult = preBlend;
+  else if (String(quarterKey).toUpperCase() === 'Q1' && finalResult != null) {
+    actualResult = finalResult;
+  }
+
+  // When pre-blend Actual differs from Final Result, Excel Final Result is the source General Total.
+  let sourceGeneralTotal = null;
+  if (
+    actualResult != null &&
+    finalResult != null &&
+    Math.abs(actualResult - finalResult) > 1e-6
+  ) {
+    sourceGeneralTotal = finalResult;
+  }
+
   const notesHint = String(rowNotes || '');
   const notesSayMissing = new RegExp(`no\\s*${quarterKey}\\s*record`, 'i').test(notesHint);
 
-  const present = !notesSayMissing && !sawAbsentMarker && (nonEmpty > 0 || finalResult != null);
+  const present = !notesSayMissing && !sawAbsentMarker && (nonEmpty > 0 || finalResult != null || actualResult != null);
   if (!present) {
     return {
-      present: false,
-      finalResult: null,
-      metrics: {},
-      notes: notesSayMissing || sawAbsentMarker ? `No ${quarterKey} record.` : '',
+      ...emptyUnifiedQuarterBlock(notesSayMissing || sawAbsentMarker ? `No ${quarterKey} record.` : ''),
     };
   }
 
   return {
     present: true,
     finalResult: finalResult != null ? Number(Number(finalResult).toFixed(6)) : null,
+    actualResult: actualResult != null ? Number(Number(actualResult).toFixed(6)) : null,
+    generalTotal: null,
+    sourceGeneralTotal: sourceGeneralTotal != null ? Number(Number(sourceGeneralTotal).toFixed(6)) : null,
     metrics,
     notes: '',
   };
+}
+
+function applyWeightedTrailerColumns(quarters, rows, rowIdx, weightedCols = {}) {
+  const next = normalizeUnifiedQuarters(quarters);
+  const priorYearQ4Actual = weightedCols.priorYearQ4Actual
+    ? parseNullableNumber(cell(rows, rowIdx, weightedCols.priorYearQ4Actual.index))
+    : null;
+
+  for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+    const block = { ...next[q] };
+    const actualMeta = weightedCols.actual?.[q];
+    if (actualMeta) {
+      const trailerActual = parseNullableNumber(cell(rows, rowIdx, actualMeta.index));
+      // Trailer Actual is authoritative when present; preserve null (do not invent 0).
+      if (trailerActual != null) block.actualResult = Number(Number(trailerActual).toFixed(6));
+      else if (block.actualResult == null) block.actualResult = null;
+    }
+    const gtMeta = weightedCols.generalTotal?.[q];
+    if (gtMeta) {
+      const sourceGt = parseNullableNumber(cell(rows, rowIdx, gtMeta.index));
+      block.sourceGeneralTotal = sourceGt != null ? Number(Number(sourceGt).toFixed(6)) : null;
+    }
+    // Mark present when trailer Actual exists even if KPI block was empty.
+    if (block.actualResult != null || block.sourceGeneralTotal != null) {
+      block.present = true;
+    }
+    next[q] = block;
+  }
+
+  return { quarters: next, priorYearQ4Actual };
 }
 
 /**
@@ -745,7 +998,7 @@ export function parseEngineerWideSheetRows(rows, { year = String(new Date().getF
     return { records: [], headerRow: -1, quartersFound: [] };
   }
 
-  const { general, quarters: quarterCols } = detected.cols;
+  const { general, quarters: quarterCols, weighted: weightedCols } = detected.cols;
   const quartersFound = Object.keys(quarterCols).sort();
   const records = [];
 
@@ -769,7 +1022,13 @@ export function parseEngineerWideSheetRows(rows, { year = String(new Date().getF
       quarters[q] = buildQuarterBlock(rows, i, q, quarterCols[q], notes);
     }
 
-    const normalizedQuarters = normalizeUnifiedQuarters(quarters);
+    const { quarters: withTrailers, priorYearQ4Actual } = applyWeightedTrailerColumns(
+      quarters,
+      rows,
+      i,
+      weightedCols || {},
+    );
+    const normalizedQuarters = normalizeUnifiedQuarters(withTrailers);
     const presentQs = TCS_MX_UNIFIED_QUARTER_KEYS.filter((q) => normalizedQuarters[q]?.present);
     if (!presentQs.length && !notes) continue;
 
@@ -788,13 +1047,14 @@ export function parseEngineerWideSheetRows(rows, { year = String(new Date().getF
       photoUrl: DEFAULT_ENGINEER_PHOTO_URL,
       notes,
       year: String(year),
+      priorYearQ4Actual,
       quarters: normalizedQuarters,
     };
     eng = recomputeUnifiedDerivedScores(eng);
 
     // Seed legacy flat fields from latest present quarter for older UI bits.
     // Keep nulls as null — never coerce missing KPI / TCS values to 0.
-    const flat = flattenQuarterForDisplay(normalizedQuarters[latestQ]);
+    const flat = flattenQuarterForDisplay(eng.quarters[latestQ]);
     if (flat) {
       eng.ssrScore = flat.ssrScore;
       eng.rrrScore = flat.rrrScore;
@@ -844,6 +1104,7 @@ export function buildUnifiedEngineerTemplateWorkbook() {
     ...TCS_MX_UNIFIED_Q3_METRIC_HEADERS.map((h) => `Q3 - ${h}`),
     ...TCS_MX_UNIFIED_Q4_METRIC_HEADERS.map((h) => `Q4 - ${h}`),
     'Notes',
+    ...TCS_MX_WEIGHTED_TRAILER_HEADERS,
   ];
   const wideWs = XLSX.utils.aoa_to_sheet([wideHeaders]);
   XLSX.utils.book_append_sheet(wb, wideWs, TCS_MX_UNIFIED_WIDE_SHEET);
@@ -859,6 +1120,7 @@ export function buildUnifiedEngineerTemplateWorkbook() {
     'Q3 Final Result',
     'Q4 Final Result',
     'Notes',
+    ...TCS_MX_WEIGHTED_TRAILER_HEADERS,
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([summaryHeaders]), TCS_MX_UNIFIED_SUMMARY_SHEET);
 

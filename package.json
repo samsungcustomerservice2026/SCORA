@@ -11,6 +11,8 @@
     "test:unit": "vitest run",
     "test:pqa-map": "node scripts/verify-pqa-partner-map.mjs",
     "test:mx-unified": "node scripts/test-unified-engineer-wide.mjs",
+    "test:mx-weighting": "node scripts/test-mx-weighting.mjs",
+    "validate:mx-weighted": "node scripts/validate-mx-weighted-workbook.mjs",
     "dry-run:mx-unified": "node scripts/dry-run-mx-unified-workbook.mjs",
     "ingest:gsmarena": "node scripts/ingest-gsmarena-samsung.mjs",
     "deploy:storage": "firebase deploy --only storage --project tcs-for-engineers",

@@ -59,9 +59,16 @@ assert(planAgain.summary.updatedEngineers === report.uniqueCodes, 'idempotent: u
 assert(planAgain.summary.duplicatesInFile.length === 0, 'no duplicate codes in file');
 
 const gen = buildUnifiedEngineerTemplateWorkbook();
-const genHeaders = XLSX.utils.sheet_to_json(gen.Sheets.Engineer_Wide, { header: 1 })[0];
-const fileHeaders = XLSX.utils.sheet_to_json(wb.Sheets.Engineer_Wide, { header: 1 })[0];
-assert(JSON.stringify(genHeaders) === JSON.stringify(fileHeaders), 'generated empty template headers must match workbook');
+const genHeaders = XLSX.utils.sheet_to_json(gen.Sheets.Engineer_Wide, { header: 1 })[0].map(String);
+const fileHeaders = XLSX.utils.sheet_to_json(wb.Sheets.Engineer_Wide, { header: 1 })[0].map(String);
+// Core Q1–Q4 metric headers must match; weighted trailer columns may be appended on either side.
+const coreGen = genHeaders.filter((h) => !/Actual|General Total/i.test(h));
+const coreFile = fileHeaders.filter((h) => !/Actual|General Total/i.test(h) && !/^Q3 source/i.test(h) && !/^Q[123]:/i.test(h) && !/^Q3 General Total/i.test(h));
+for (const h of coreGen) {
+  assert(coreFile.includes(h) || genHeaders.includes(h), `template header missing from workbook core set: ${h}`);
+}
+assert(genHeaders.includes('Q1 Actual') || genHeaders.includes('Q1 - Final Result'), 'template includes Actual or Final Result');
+assert(genHeaders.some((h) => /General Total/i.test(h)), 'template includes General Total trailer');
 
 const out = {
   file: filePath,

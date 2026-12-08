@@ -129,6 +129,8 @@ import {
   isUnifiedEngineerRecord,
   getUnifiedAverageFinalResult,
   getUnifiedQuarterFinalResult,
+  getUnifiedQuarterActualResult,
+  getUnifiedQuarterGeneralTotal,
   engineerHasQuarter,
   flattenQuarterForDisplay,
   listPresentQuarters,
@@ -144,6 +146,10 @@ import {
   validateMxUnifiedWorkbook,
   normalizeMxEngineerCode,
 } from '../lib/tcsMxUnifiedExcel';
+import {
+  computeActualImprovement,
+  isEligibleForMxWinnerRanking,
+} from '../lib/tcsMxWeighting';
 import {
   workbookHasDaAvQuarterlyResults,
   parseDaAvUnifiedWorkbook,
@@ -4235,6 +4241,27 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
           return getMonthIndex(b.month) - getMonthIndex(a.month);
         });
         const pick = sorted[0];
+        // MX unified: winners / quarter leaderboard use General Total; require current-quarter Actual.
+        // Missing prior-quarter Actuals do NOT exclude the engineer. DA/AV unchanged.
+        if (isUnifiedEngineerRecord(pick) && appMode === 'TCS_MX') {
+          const weighted = recomputeUnifiedDerivedScores(pick);
+          const actual = getUnifiedQuarterActualResult(weighted, q);
+          const generalTotal = getUnifiedQuarterGeneralTotal(weighted, q);
+          if (!isEligibleForMxWinnerRanking(q, actual, generalTotal)) return null;
+          const prevQ = q === 'Q2' ? 'Q1' : q === 'Q3' ? 'Q2' : q === 'Q4' ? 'Q3' : null;
+          const prevActual = prevQ ? getUnifiedQuarterActualResult(weighted, prevQ) : null;
+          const improvement = computeActualImprovement(prevActual, actual);
+          return {
+            ...weighted,
+            tcsScore: generalTotal,
+            avgScore: Number(Number(generalTotal).toFixed(1)),
+            actualResult: actual,
+            generalTotal,
+            actualImprovement: improvement,
+            monthCount: rows.length,
+            displayRank: 0,
+          };
+        }
         const periodScore = isUnifiedEngineerRecord(pick)
           ? (getUnifiedQuarterFinalResult(pick, q) ?? resolveTcsDashboardScore(pick))
           : resolveTcsDashboardScore(pick);
@@ -4246,6 +4273,7 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
           displayRank: 0,
         };
       })
+      .filter(Boolean)
       .sort((a, b) => b.avgScore - a.avgScore)
       .map((e, i, arr) => {
         if (i === 0 || e.avgScore < arr[i - 1].avgScore) e.displayRank = i + 1;
@@ -8969,22 +8997,30 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                   || presentQs[presentQs.length - 1]
                                   || qKeys[0];
                                 const qBlock = eng.quarters?.[activeQ];
-                                const qFinal = getUnifiedQuarterFinalResult(eng, activeQ);
+                                const qActual = getUnifiedQuarterActualResult(eng, activeQ);
+                                const qGeneralTotal = getUnifiedQuarterGeneralTotal(eng, activeQ);
+                                const qFinal = qActual ?? getUnifiedQuarterFinalResult(eng, activeQ);
                                 const qPresent = engineerHasQuarter(eng, activeQ);
                                 const flat = qPresent ? flattenQuarterForDisplay(qBlock) : null;
                                 const avgFinal = getUnifiedAverageFinalResult(eng);
+                                const prevQKey = activeQ === 'Q2' ? 'Q1' : activeQ === 'Q3' ? 'Q2' : activeQ === 'Q4' ? 'Q3' : null;
+                                const actualImprovement = prevQKey
+                                  ? computeActualImprovement(getUnifiedQuarterActualResult(eng, prevQKey), qActual)
+                                  : null;
                                 const kpiCards = getUnifiedQuarterKpiCards(activeQ, flat);
                                 return (
                                   <div className="space-y-6">
                                     <div>
-                                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-3">Available finals (avg of filled Qs)</p>
+                                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-3">Actual quarterly results (avg of filled Qs)</p>
                                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
                                         {qKeys.map((q) => {
-                                          const fr = getUnifiedQuarterFinalResult(eng, q);
+                                          const fr = getUnifiedQuarterActualResult(eng, q) ?? getUnifiedQuarterFinalResult(eng, q);
+                                          const gt = getUnifiedQuarterGeneralTotal(eng, q);
                                           return (
                                             <div key={`sum-${q}`} className="rounded-xl border border-white/10 bg-black/30 px-3 py-2">
                                               <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{q}</p>
                                               <p className="text-sm font-black text-white tabular-nums mt-1">{fr != null ? fr.toFixed(1) : 'N/A'}</p>
+                                              <p className="text-[9px] text-zinc-500 mt-1 tabular-nums">GT {gt != null ? gt.toFixed(1) : 'N/A'}</p>
                                             </div>
                                           );
                                         })}
@@ -9026,8 +9062,14 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                           <span className="text-3xl md:text-4xl font-black text-white italic tabular-nums">
                                             {qFinal != null ? qFinal.toFixed(1) : 'N/A'}
                                           </span>
-                                          <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest mt-1">{activeQ} Final Result</p>
-                                          <p className="text-[9px] text-zinc-500 mt-1">TCS Rank (avg of available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}</p>
+                                          <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest mt-1">{activeQ} Actual</p>
+                                          <p className="text-[9px] text-zinc-500 mt-1">General Total: {qGeneralTotal != null ? qGeneralTotal.toFixed(1) : 'N/A'}</p>
+                                          {actualImprovement != null && (
+                                            <p className="text-[9px] text-zinc-500 mt-1">
+                                              QoQ Actual: {actualImprovement >= 0 ? '+' : ''}{actualImprovement.toFixed(1)}
+                                            </p>
+                                          )}
+                                          <p className="text-[9px] text-zinc-500 mt-1">Avg Actual (available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}</p>
                                         </div>
                                       </div>
 
@@ -9146,22 +9188,30 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                       || presentQs[presentQs.length - 1]
                       || qKeys[0];
                     const qBlock = uEng.quarters?.[activeQ];
-                    const qFinal = getUnifiedQuarterFinalResult(uEng, activeQ);
+                    const qActual = getUnifiedQuarterActualResult(uEng, activeQ);
+                    const qGeneralTotal = getUnifiedQuarterGeneralTotal(uEng, activeQ);
+                    const qFinal = qActual ?? getUnifiedQuarterFinalResult(uEng, activeQ);
                     const qPresent = engineerHasQuarter(uEng, activeQ);
                     const flat = qPresent ? flattenQuarterForDisplay(qBlock) : null;
+                    const prevQKey = activeQ === 'Q2' ? 'Q1' : activeQ === 'Q3' ? 'Q2' : activeQ === 'Q4' ? 'Q3' : null;
+                    const actualImprovement = prevQKey
+                      ? computeActualImprovement(getUnifiedQuarterActualResult(uEng, prevQKey), qActual)
+                      : null;
                     const kpiCards = getUnifiedQuarterKpiCards(activeQ, flat);
 
                     return (
                       <div className="space-y-8">
                         <div className="flex flex-col items-center gap-4">
-                          <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Available finals (avg of filled Qs)</p>
+                          <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Actual quarterly results (avg of filled Qs)</p>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full max-w-2xl">
                             {qKeys.map((q) => {
-                              const fr = getUnifiedQuarterFinalResult(uEng, q);
+                              const fr = getUnifiedQuarterActualResult(uEng, q) ?? getUnifiedQuarterFinalResult(uEng, q);
+                              const gt = getUnifiedQuarterGeneralTotal(uEng, q);
                               return (
                                 <div key={`dossier-sum-${q}`} className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-center">
                                   <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{q}</p>
                                   <p className="text-sm font-black text-white tabular-nums mt-1">{fr != null ? fr.toFixed(1) : 'N/A'}</p>
+                                  <p className="text-[9px] text-zinc-500 mt-1 tabular-nums">GT {gt != null ? gt.toFixed(1) : 'N/A'}</p>
                                 </div>
                               );
                             })}
@@ -9194,12 +9244,20 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                         <div className="glass-card rounded-[2.5rem] p-8 flex flex-col md:flex-row items-center gap-8 border-blue-500/10">
                           <div className="flex flex-col items-center md:border-r border-white/5 md:pr-8 flex-shrink-0">
                             <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-2">
-                              {activeQ} Final Result
+                              {activeQ} Actual
                             </span>
                             <TierLogo tier={getMxEvaluationTier(qFinal ?? avgFinal)} size="xl" />
                             <span className="text-4xl font-black text-white mt-3 tabular-nums">
                               {qFinal != null ? qFinal.toFixed(1) : 'N/A'}
                             </span>
+                            <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mt-2">
+                              General Total {qGeneralTotal != null ? qGeneralTotal.toFixed(1) : 'N/A'}
+                            </span>
+                            {actualImprovement != null && (
+                              <span className="text-[9px] text-zinc-500 mt-1">
+                                QoQ Actual {actualImprovement >= 0 ? '+' : ''}{actualImprovement.toFixed(1)}
+                              </span>
+                            )}
                             <span className="text-[10px] text-zinc-500 mt-2">
                               TCS Rank (avg of available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}
                             </span>
