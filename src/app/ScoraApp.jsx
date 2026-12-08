@@ -123,8 +123,8 @@ import {
 import {
   workbookHasEngineerWide,
   parseUnifiedEngineerWorkbook,
-  fetchUnifiedEngineerTemplateBuffer,
   TCS_MX_UNIFIED_TEMPLATE_FILENAME,
+  TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH,
   TCS_MX_UNIFIED_FORMAT,
   isUnifiedEngineerRecord,
   getUnifiedAverageFinalResult,
@@ -5458,19 +5458,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
       division === 'TCS_MX' ? 'MX' : division === 'TCS_DA' ? 'DA' : division === 'TCS_AV' || division === 'TCS_VD' ? 'AV' : 'MX';
     const isDaAvTemplate = division === 'TCS_DA' || division === 'TCS_AV' || division === 'TCS_VD';
 
-    // MX engineers: default template is MX_Engineer_Performance_Unified_3_Sheets.xlsx (Q1–Q4).
+    // MX engineers: always download the static Q1–Q4 workbook (not the old generated Q1–Q2 file).
     if (division === 'TCS_MX') {
       try {
-        const excelBuffer = await fetchUnifiedEngineerTemplateBuffer();
-        const data = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
-        const url = window.URL.createObjectURL(data);
         const link = document.createElement('a');
-        link.href = url;
+        link.href = `${TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH}?v=q1q4-3sheets`;
         link.download = TCS_MX_UNIFIED_TEMPLATE_FILENAME;
+        link.rel = 'noopener';
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
       } catch (err) {
         console.error(err);
         message.error('Could not download the MX unified template.');

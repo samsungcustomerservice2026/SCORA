@@ -10,9 +10,11 @@ export const TCS_MX_UNIFIED_WIDE_SHEET = 'Engineer_Wide';
 export const TCS_MX_UNIFIED_SUMMARY_SHEET = 'Engineer_Summary';
 export const TCS_MX_UNIFIED_KPI_DETAIL_SHEET = 'Engineer_KPI_Detail';
 export const TCS_MX_UNIFIED_TEMPLATE_FILENAME = 'MX_Engineer_Performance_Unified_3_Sheets.xlsx';
-/** Served from /public for admin “Download template”. */
+/** Served from /public for admin “Download template” (Q1–Q4). */
 export const TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH = `/templates/${TCS_MX_UNIFIED_TEMPLATE_FILENAME}`;
 export const TCS_MX_UNIFIED_QUARTER_KEYS = ['Q1', 'Q2', 'Q3', 'Q4'];
+/** Cache-bust when the checked-in workbook changes. */
+export const TCS_MX_UNIFIED_TEMPLATE_VERSION = 'q1q4-3sheets';
 
 export const QUARTER_END_MONTH = {
   Q1: 'March',
