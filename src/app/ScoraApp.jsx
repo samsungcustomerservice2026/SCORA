@@ -122,9 +122,9 @@ import {
 } from '../lib/tcsExcelImport';
 import {
   workbookHasEngineerWide,
-  parseUnifiedEngineerWorkbook,
   TCS_MX_UNIFIED_TEMPLATE_FILENAME,
   TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH,
+  TCS_MX_UNIFIED_TEMPLATE_VERSION,
   TCS_MX_UNIFIED_FORMAT,
   isUnifiedEngineerRecord,
   getUnifiedAverageFinalResult,
@@ -137,6 +137,10 @@ import {
   QUARTER_END_MONTH,
   getUnifiedQuarterKpiCards,
   formatUnifiedKpiValue,
+  getMxQuarterKpiProfile,
+  mergeUnifiedMxQuarters,
+  validateMxUnifiedWorkbook,
+  normalizeMxEngineerCode,
 } from '../lib/tcsMxUnifiedExcel';
 import {
   workbookHasDaAvQuarterlyResults,
@@ -5462,7 +5466,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
     if (division === 'TCS_MX') {
       try {
         const link = document.createElement('a');
-        link.href = `${TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH}?v=q1q4-3sheets`;
+        link.href = `${TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH}?v=${encodeURIComponent(TCS_MX_UNIFIED_TEMPLATE_VERSION)}`;
         link.download = TCS_MX_UNIFIED_TEMPLATE_FILENAME;
         link.rel = 'noopener';
         document.body.appendChild(link);
@@ -6080,17 +6084,23 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
         }
 
       } else if (uploadMode === 'TCS_MX' && uploadMxRole === 'engineers' && workbookHasEngineerWide(workbook)) {
-        const { records, headerRow, sheetName, quartersFound } = parseUnifiedEngineerWorkbook(workbook, {
+        const validation = validateMxUnifiedWorkbook(workbook, {
           year: String(new Date().getFullYear()),
         });
-        if (headerRow < 0) {
-          message.warning('No Engineer_Wide header row found. Expected columns: Engineer Code, Q1 - …, Q2 - …, Q3 - …, Notes.');
+        if (!validation.ok || validation.headerRow < 0) {
+          message.warning(
+            validation.errors?.[0] ||
+              'No Engineer_Wide header row found. Expected MX_Engineer_Performance_Unified_3_Sheets.xlsx (Q1–Q4).',
+          );
           return;
         }
-        if (sheetName) {
-          console.info(`TCS unified import: sheet "${sheetName}" (${records.length} engineers, quarters: ${quartersFound.join(', ') || 'none'})`);
+        if (validation.warnings?.length) {
+          console.warn('TCS MX unified validation warnings:', validation.warnings);
         }
-        uploadedRecords = records.map((eng) => ({
+        console.info(
+          `TCS unified import: sheet "${validation.sheetName}" (${validation.engineerCount} engineers, quarters: ${(validation.quartersFound || []).join(', ') || 'none'}; Q3 finals: ${validation.q3FinalAvailable}/${validation.q3Present})`,
+        );
+        uploadedRecords = (validation.records || []).map((eng) => ({
           ...eng,
           tier: getMxEvaluationTier(eng.engineerEvaluation ?? eng.tcsScore),
         }));
@@ -6206,8 +6216,27 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             String(e.year) === String(rec.year)
           );
         });
-        const finalRec = existing
-          ? {
+        let finalRec;
+        if (existing) {
+          if (isUnified && !isDaAvUnified) {
+            const { quarters, conflicts } = mergeUnifiedMxQuarters(existing.quarters || {}, rec.quarters || {});
+            if (conflicts.length) {
+              console.warn(`MX historical Final Result preserved for ${normalizeMxEngineerCode(rec.code)}:`, conflicts);
+            }
+            const existingAsc = String(existing.asc || '').trim();
+            const incomingAsc = String(rec.asc || '').trim();
+            finalRec = {
+              ...existing,
+              ...rec,
+              id: existing.id,
+              photoUrl: resolveEngineerPhotoForImport(rec, existing),
+              asc: existingAsc || incomingAsc,
+              ascCode: String(existing.ascCode || '').trim() || rec.ascCode,
+              quarters,
+              format: TCS_MX_UNIFIED_FORMAT,
+            };
+          } else {
+            finalRec = {
               ...existing,
               ...rec,
               id: existing.id,
@@ -6218,8 +6247,11 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     format: isDaAvUnified ? TCS_DA_AV_UNIFIED_FORMAT : TCS_MX_UNIFIED_FORMAT,
                   }
                 : {}),
-            }
-          : { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
+            };
+          }
+        } else {
+          finalRec = { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
+        }
         if (!groupedUploadSet[targetCol]) groupedUploadSet[targetCol] = [];
         groupedUploadSet[targetCol].push(finalRec);
       }
@@ -8930,11 +8962,9 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                     <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/70 p-6 md:p-8 space-y-6">
                                       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 border-b border-white/5 pb-5">
                                         <div>
-                                          <p className="text-[10px] font-black text-emerald-400 uppercase tracking-[0.35em]">{activeQ} evaluation criteria</p>
+                                          <p className="text-[10px] font-black text-emerald-400 uppercase tracking-[0.35em]">{getMxQuarterKpiProfile(activeQ).label}</p>
                                           <p className="text-[9px] text-zinc-500 mt-1 uppercase tracking-widest">
-                                            {activeQ === 'Q1'
-                                              ? 'SSR % · RRR90 % · IQC Skip % · Core Parts · MPU % · DRNPS % · Exam'
-                                              : 'LCD/OCTA % · PBA % · Multi Parts % · IQC Skip % · RRR30 % · Training · DRNPS % · Maintenance % · OQC Fail %'}
+                                            {getMxQuarterKpiProfile(activeQ).blurb}
                                           </p>
                                         </div>
                                         <div className="text-left sm:text-right">
@@ -9117,9 +9147,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                               </p>
                             ) : (
                               <p className="text-zinc-400 text-xs text-center md:text-left">
-                                {activeQ === 'Q1'
-                                  ? 'Q1 criteria: SSR, RRR90, IQC Skip, Core Parts, MPU, Training, Bonus, DRNPS, Exam.'
-                                  : `${activeQ} criteria: LCD/OCTA, PBA, Multi Parts, IQC Skip, RRR30, Training, DRNPS, Maintenance Mode, OQC.`}
+                                {getMxQuarterKpiProfile(activeQ).blurb}
                               </p>
                             )}
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">

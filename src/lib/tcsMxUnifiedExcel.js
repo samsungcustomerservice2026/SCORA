@@ -14,7 +14,7 @@ export const TCS_MX_UNIFIED_TEMPLATE_FILENAME = 'MX_Engineer_Performance_Unified
 export const TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH = `/templates/${TCS_MX_UNIFIED_TEMPLATE_FILENAME}`;
 export const TCS_MX_UNIFIED_QUARTER_KEYS = ['Q1', 'Q2', 'Q3', 'Q4'];
 /** Cache-bust when the checked-in workbook changes. */
-export const TCS_MX_UNIFIED_TEMPLATE_VERSION = 'q1q4-3sheets';
+export const TCS_MX_UNIFIED_TEMPLATE_VERSION = 'q3-2026-3sheets';
 
 export const QUARTER_END_MONTH = {
   Q1: 'March',
@@ -81,7 +81,77 @@ export const TCS_MX_UNIFIED_Q2_METRIC_HEADERS = [
 export const TCS_MX_UNIFIED_Q3_METRIC_HEADERS = [...TCS_MX_UNIFIED_Q2_METRIC_HEADERS];
 export const TCS_MX_UNIFIED_Q4_METRIC_HEADERS = [...TCS_MX_UNIFIED_Q2_METRIC_HEADERS];
 
+/**
+ * Reusable quarter KPI architecture.
+ * Q1 keeps the original methodology; Q2/Q3/Q4 share one structure (do not mix RRR90 with RRR30).
+ */
+export const MX_QUARTER_KPI_PROFILES = {
+  Q1: {
+    id: 'q1_legacy',
+    label: 'Q1 evaluation criteria',
+    blurb: 'SSR % · RRR90 % · IQC Skip % · Core Parts · MPU % · DRNPS % · Exam',
+    metricHeaders: TCS_MX_UNIFIED_Q1_METRIC_HEADERS,
+    cardKeys: [
+      { label: 'SSR %', from: 'ssrScore', type: 'pct' },
+      { label: 'RRR90 %', from: 'rrrScore', type: 'pct' },
+      { label: 'IQC Skip %', from: 'iqcSkipRatio', type: 'pct' },
+      { label: 'Core Parts %', from: 'corePartsScore', type: 'pct' },
+      { label: 'Core Parts Score', from: 'corePartsPoints', type: 'num' },
+      { label: 'MPU %', from: 'multiPartsRatio', type: 'pct' },
+      { label: 'DRNPS %', from: 'drnpsScore', type: 'pct' },
+      { label: 'Exam', from: 'examScore', type: 'num' },
+    ],
+  },
+  Q2: {
+    id: 'q2_plus_unified',
+    label: 'Q2 evaluation criteria',
+    blurb: 'LCD/OCTA % · PBA % · Multi Parts % · IQC Skip % · RRR30 % · Training · DRNPS % · Maintenance % · OQC Fail %',
+    metricHeaders: TCS_MX_UNIFIED_Q2_METRIC_HEADERS,
+    cardKeys: [
+      { label: 'LCD/OCTA %', fromRaw: ['lcdocta', 'lcdoctapercent'], type: 'pct' },
+      { label: 'PBA %', fromRaw: ['pba', 'pbapercent'], type: 'pct' },
+      { label: 'OCTA or PBA % (combined)', fromRaw: ['octaorpba', 'octaorpbapercentcombined'], type: 'pct' },
+      { label: 'Multi Parts (P+L) %', from: 'multiPartsRatio', type: 'pct' },
+      { label: 'IQC Skip %', from: 'iqcSkipRatio', type: 'pct' },
+      { label: 'RRR30 %', from: 'rrrScore', type: 'pct' },
+      { label: 'Training (of 300)', from: 'q1TrainingScore', type: 'num' },
+      { label: 'DRNPS %', from: 'drnpsScore', type: 'pct' },
+      { label: 'Maintenance Mode %', from: 'maintenanceModeRatio', type: 'pct' },
+      { label: 'OQC Fail %', from: 'oqcPassRate', type: 'pct' },
+    ],
+  },
+};
+
+MX_QUARTER_KPI_PROFILES.Q3 = {
+  ...MX_QUARTER_KPI_PROFILES.Q2,
+  id: 'q3_unified',
+  label: 'Q3 evaluation criteria',
+  metricHeaders: TCS_MX_UNIFIED_Q3_METRIC_HEADERS,
+};
+MX_QUARTER_KPI_PROFILES.Q4 = {
+  ...MX_QUARTER_KPI_PROFILES.Q2,
+  id: 'q4_unified',
+  label: 'Q4 evaluation criteria',
+  metricHeaders: TCS_MX_UNIFIED_Q4_METRIC_HEADERS,
+};
+
+/** Quarters whose Final Result must not be silently overwritten on re-import. */
+export const MX_HISTORICAL_PROTECTED_QUARTERS = ['Q1', 'Q2'];
+
 const MONTH_ORDER = Object.values(QUARTER_END_MONTH);
+
+export function normalizeMxEngineerCode(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits && /^\d+$/.test(raw.replace(/\s/g, ''))) return digits;
+  return raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+export function getMxQuarterKpiProfile(quarterKey) {
+  const q = String(quarterKey || '').toUpperCase();
+  return MX_QUARTER_KPI_PROFILES[q] || MX_QUARTER_KPI_PROFILES.Q2;
+}
 
 function normalizeHeader(value) {
   return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -240,41 +310,267 @@ export function flattenQuarterForDisplay(quarterBlock) {
 }
 
 /**
- * KPI cards for search/dossier — percentage-focused Engineer_Wide criteria.
- * Score/points tiles and duplicate Final Result are omitted (shown in the header instead).
+ * KPI cards for search/dossier — driven by MX_QUARTER_KPI_PROFILES (Q1 vs Q2/Q3/Q4).
+ * Score/points tiles and Final Result are omitted (shown in the header instead).
  */
 export function getUnifiedQuarterKpiCards(quarterKey, flat) {
-  const q = String(quarterKey || '').toUpperCase();
+  const profile = getMxQuarterKpiProfile(quarterKey);
   const m = flat?.rawMetrics || {};
-  const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
-  const num = pct;
+  const read = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
-  if (q === 'Q1') {
-    return [
-      { label: 'SSR %', value: pct(flat?.ssrScore), type: 'pct' },
-      { label: 'RRR90 %', value: pct(flat?.rrrScore), type: 'pct' },
-      { label: 'IQC Skip %', value: pct(flat?.iqcSkipRatio), type: 'pct' },
-      { label: 'Core Parts %', value: pct(flat?.corePartsScore), type: 'pct' },
-      { label: 'Core Parts Score', value: num(flat?.corePartsPoints), type: 'num' },
-      { label: 'MPU %', value: pct(flat?.multiPartsRatio), type: 'pct' },
-      { label: 'DRNPS %', value: pct(flat?.drnpsScore), type: 'pct' },
-      { label: 'Exam', value: num(flat?.examScore), type: 'num' },
-    ];
+  return (profile.cardKeys || []).map((card) => {
+    let value = null;
+    if (card.fromRaw) {
+      for (const key of card.fromRaw) {
+        if (m[key] != null && Number.isFinite(Number(m[key]))) {
+          value = Number(m[key]);
+          break;
+        }
+      }
+    } else if (card.from) {
+      value = read(flat?.[card.from]);
+    }
+    return { label: card.label, value, type: card.type || 'num' };
+  });
+}
+
+/**
+ * Merge incoming quarters onto an existing engineer doc.
+ * Protects Q1/Q2 Final Results from silent overwrite when both sides have a numeric final.
+ */
+export function mergeUnifiedMxQuarters(existingQuarters = {}, incomingQuarters = {}, options = {}) {
+  const protect = options.protectQuarters || MX_HISTORICAL_PROTECTED_QUARTERS;
+  const tolerance = options.tolerance ?? 0.001;
+  const merged = { ...(existingQuarters || {}) };
+  const conflicts = [];
+
+  for (const [rawQ, incoming] of Object.entries(incomingQuarters || {})) {
+    const q = String(rawQ).toUpperCase();
+    if (!incoming) continue;
+    const prev = existingQuarters?.[q] || existingQuarters?.[rawQ];
+
+    if (protect.includes(q) && prev?.present) {
+      const prevFinal = prev.finalResult;
+      const nextFinal = incoming.finalResult;
+      const bothNumeric =
+        prevFinal != null &&
+        nextFinal != null &&
+        Number.isFinite(Number(prevFinal)) &&
+        Number.isFinite(Number(nextFinal));
+      if (bothNumeric && Math.abs(Number(prevFinal) - Number(nextFinal)) > tolerance) {
+        conflicts.push({
+          quarter: q,
+          existingFinal: Number(prevFinal),
+          incomingFinal: Number(nextFinal),
+          action: 'preserved_existing',
+        });
+        merged[q] = prev;
+        continue;
+      }
+      // Keep historical block intact when already present (even if finals match).
+      merged[q] = prev;
+      continue;
+    }
+
+    merged[q] = incoming;
   }
 
-  // Q2 / Q3 / Q4 — % / raw criteria only (hide points + pre-blend + Final Result tile)
-  return [
-    { label: 'LCD/OCTA %', value: pct(m.lcdocta ?? m.lcdoctapercent), type: 'pct' },
-    { label: 'PBA %', value: pct(m.pba ?? m.pbapercent), type: 'pct' },
-    { label: 'OCTA or PBA % (combined)', value: pct(m.octaorpba ?? m.octaorpbapercentcombined), type: 'pct' },
-    { label: 'Multi Parts (P+L) %', value: pct(flat?.multiPartsRatio), type: 'pct' },
-    { label: 'IQC Skip %', value: pct(flat?.iqcSkipRatio), type: 'pct' },
-    { label: 'RRR30 %', value: pct(flat?.rrrScore), type: 'pct' },
-    { label: 'Training (of 300)', value: num(flat?.q1TrainingScore), type: 'num' },
-    { label: 'DRNPS %', value: pct(flat?.drnpsScore), type: 'pct' },
-    { label: 'Maintenance Mode %', value: pct(flat?.maintenanceModeRatio), type: 'pct' },
-    { label: 'OQC Fail %', value: pct(flat?.oqcPassRate), type: 'pct' },
-  ];
+  return { quarters: merged, conflicts };
+}
+
+/**
+ * Build an idempotent MX unified import plan (no DB writes).
+ * existingRows: Firestore-like engineer docs for TCS MX engineers collection only.
+ */
+export function planMxUnifiedImport(incomingRecords = [], existingRows = []) {
+  const byCode = new Map();
+  for (const row of existingRows || []) {
+    const key = normalizeMxEngineerCode(row.code || row.engineerCode);
+    if (key) byCode.set(key, row);
+  }
+
+  const summary = {
+    processed: 0,
+    newEngineers: 0,
+    updatedEngineers: 0,
+    unchangedProtected: 0,
+    q3Present: 0,
+    q3FinalAvailable: 0,
+    q3FinalMissing: 0,
+    historicalConflicts: [],
+    ascConflicts: [],
+    duplicatesInFile: [],
+  };
+
+  const seen = new Set();
+  const planned = [];
+
+  for (const rec of incomingRecords || []) {
+    summary.processed += 1;
+    const codeKey = normalizeMxEngineerCode(rec.code || rec.engineerCode);
+    if (!codeKey) continue;
+    if (seen.has(codeKey)) {
+      summary.duplicatesInFile.push(codeKey);
+      continue;
+    }
+    seen.add(codeKey);
+
+    const q3 = rec.quarters?.Q3;
+    if (q3?.present) {
+      summary.q3Present += 1;
+      if (q3.finalResult != null && Number.isFinite(Number(q3.finalResult))) summary.q3FinalAvailable += 1;
+      else summary.q3FinalMissing += 1;
+    }
+
+    const existing = byCode.get(codeKey);
+    if (!existing) {
+      summary.newEngineers += 1;
+      planned.push({ action: 'create', code: codeKey, record: { ...rec, photoUrl: rec.photoUrl || DEFAULT_ENGINEER_PHOTO_URL } });
+      continue;
+    }
+
+    const { quarters, conflicts } = mergeUnifiedMxQuarters(existing.quarters || {}, rec.quarters || {});
+    if (conflicts.length) {
+      summary.historicalConflicts.push({ code: codeKey, conflicts });
+      summary.unchangedProtected += conflicts.length;
+    }
+
+    const existingAsc = String(existing.asc || existing.ascName || '').trim();
+    const incomingAsc = String(rec.asc || '').trim();
+    if (existingAsc && incomingAsc && existingAsc.toLowerCase() !== incomingAsc.toLowerCase()) {
+      summary.ascConflicts.push({
+        code: codeKey,
+        existingAsc,
+        incomingAsc,
+        action: 'preserved_existing_asc',
+      });
+    }
+
+    const existingAscCode = String(existing.ascCode || '').trim();
+    const incomingAscCode = String(rec.ascCode || '').trim();
+    const keepAsc = existingAsc || incomingAsc;
+    const keepAscCode = existingAscCode || incomingAscCode;
+
+    planned.push({
+      action: 'update',
+      code: codeKey,
+      record: {
+        ...existing,
+        ...rec,
+        id: existing.id,
+        code: existing.code || rec.code,
+        engineerCode: existing.engineerCode || rec.engineerCode || rec.code,
+        photoUrl: existing.photoUrl || rec.photoUrl || DEFAULT_ENGINEER_PHOTO_URL,
+        asc: keepAsc,
+        ascCode: keepAscCode,
+        quarters,
+        format: TCS_MX_UNIFIED_FORMAT,
+      },
+      conflicts,
+    });
+    summary.updatedEngineers += 1;
+  }
+
+  return { planned, summary };
+}
+
+/**
+ * Validate the 3-sheet MX workbook structure + Summary vs Wide Final Result consistency.
+ * Does not write to any database.
+ */
+export function validateMxUnifiedWorkbook(workbook, options = {}) {
+  const year = options.year || String(new Date().getFullYear());
+  const names = workbook?.SheetNames || [];
+  const errors = [];
+  const warnings = [];
+
+  for (const required of [TCS_MX_UNIFIED_WIDE_SHEET, TCS_MX_UNIFIED_SUMMARY_SHEET, TCS_MX_UNIFIED_KPI_DETAIL_SHEET]) {
+    if (!names.some((n) => normalizeHeader(n) === normalizeHeader(required))) {
+      errors.push(`Missing required sheet: ${required}`);
+    }
+  }
+
+  const parsed = parseUnifiedEngineerWorkbook(workbook, { year });
+  if (parsed.headerRow < 0) errors.push('Engineer_Wide header row not detected');
+
+  const summaryName = names.find((n) => normalizeHeader(n) === normalizeHeader(TCS_MX_UNIFIED_SUMMARY_SHEET));
+  const summaryRows = summaryName
+    ? XLSX.utils.sheet_to_json(workbook.Sheets[summaryName], { header: 1, raw: true, defval: '' })
+    : [];
+  const summaryHeader = (summaryRows[0] || []).map((h) => String(h || '').trim());
+  const idx = (label) => summaryHeader.findIndex((h) => normalizeHeader(h) === normalizeHeader(label));
+  const codeIdx = idx('Engineer Code');
+  const qFinalIdx = {
+    Q1: idx('Q1 Final Result'),
+    Q2: idx('Q2 Final Result'),
+    Q3: idx('Q3 Final Result'),
+    Q4: idx('Q4 Final Result'),
+  };
+
+  const summaryByCode = new Map();
+  if (codeIdx >= 0) {
+    for (let i = 1; i < summaryRows.length; i++) {
+      const code = normalizeMxEngineerCode(summaryRows[i]?.[codeIdx]);
+      if (!code) continue;
+      const finals = {};
+      for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+        const col = qFinalIdx[q];
+        finals[q] = col >= 0 ? parseNullableNumber(summaryRows[i][col]) : null;
+      }
+      summaryByCode.set(code, finals);
+    }
+  }
+
+  let q3Present = 0;
+  let q3FinalAvailable = 0;
+  let q3FinalMissing = 0;
+  const wideVsSummaryConflicts = [];
+
+  for (const eng of parsed.records) {
+    const code = normalizeMxEngineerCode(eng.code);
+    const q3 = eng.quarters?.Q3;
+    if (q3?.present) {
+      q3Present += 1;
+      if (q3.finalResult != null) q3FinalAvailable += 1;
+      else q3FinalMissing += 1;
+    }
+    const sum = summaryByCode.get(code);
+    if (!sum) continue;
+    for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+      const wideFinal = eng.quarters?.[q]?.finalResult;
+      const sumFinal = sum[q];
+      if (wideFinal == null || sumFinal == null) continue;
+      if (Math.abs(Number(wideFinal) - Number(sumFinal)) > 0.05) {
+        wideVsSummaryConflicts.push({
+          code,
+          quarter: q,
+          wideFinal: Number(wideFinal),
+          summaryFinal: Number(sumFinal),
+        });
+      }
+    }
+  }
+
+  if (wideVsSummaryConflicts.length) {
+    warnings.push(`${wideVsSummaryConflicts.length} Wide vs Summary Final Result mismatches (Wide is authoritative for import)`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    sheets: names,
+    quartersFound: parsed.quartersFound,
+    engineerCount: parsed.records.length,
+    uniqueCodes: new Set(parsed.records.map((r) => normalizeMxEngineerCode(r.code))).size,
+    q3Present,
+    q3FinalAvailable,
+    q3FinalMissing,
+    wideVsSummaryConflicts,
+    records: parsed.records,
+    sheetName: parsed.sheetName,
+    headerRow: parsed.headerRow,
+  };
 }
 
 export function formatUnifiedKpiValue(card) {
