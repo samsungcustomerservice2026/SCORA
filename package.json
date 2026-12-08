@@ -13,6 +13,7 @@
     "test:mx-unified": "node scripts/test-unified-engineer-wide.mjs",
     "test:mx-weighting": "node scripts/test-mx-weighting.mjs",
     "validate:mx-weighted": "node scripts/validate-mx-weighted-workbook.mjs",
+    "test:dashboard-quarters": "node scripts/test-dashboard-quarter-keys.mjs",
     "dry-run:mx-unified": "node scripts/dry-run-mx-unified-workbook.mjs",
     "ingest:gsmarena": "node scripts/ingest-gsmarena-samsung.mjs",
     "deploy:storage": "firebase deploy --only storage --project tcs-for-engineers",
