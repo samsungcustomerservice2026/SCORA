@@ -154,13 +154,24 @@ import {
   workbookHasDaAvQuarterlyResults,
   parseDaAvUnifiedWorkbook,
   downloadDaAvUnifiedTemplate,
+  fetchDaAvUnifiedTemplateBuffer,
   TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME,
+  TCS_DA_AV_UNIFIED_TEMPLATE_PUBLIC_PATH,
+  TCS_DA_AV_UNIFIED_TEMPLATE_VERSION,
   TCS_DA_AV_UNIFIED_FORMAT,
   resolveDaAvDisplayName,
+  preferDaAvPersonName,
+  isDaAvHumanName,
   getDaAvQuarterKpiCards,
   formatDaAvKpiValue,
   getDaAvQuarterFinal,
   getDaAvAverageFinal,
+  isDaAvUnifiedRecord,
+  listDaAvPresentQuarters,
+  pickLatestDaAvQuarter,
+  daAvQuarterHasKpiDetail,
+  resolveDaAvQuarterMetrics,
+  mergeDaAvQuarters,
 } from '../lib/tcsDaAvUnifiedExcel';
 import {
   collectDashboardQuarterKeys,
@@ -3205,8 +3216,14 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     if (appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD') {
       const code = String(eng?.code || eng?.engineerCode || '').trim();
       const asc = String(eng?.asc || '').trim();
-      if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
-      return code || (asc !== 'N/A' ? asc : '') || '';
+      const primary = resolveDaAvDisplayName(eng);
+      // Person name on primary → secondary is code · ASC. Code on primary → ASC only (no duplicate).
+      if (isDaAvHumanName(primary, code)) {
+        if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
+        return code || (asc !== 'N/A' ? asc : '') || '';
+      }
+      if (asc && asc !== 'N/A') return asc;
+      return '';
     }
     const asc = String(eng?.asc || '').trim();
     if (asc && asc !== 'N/A') return asc;
@@ -4087,7 +4104,10 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
           code: winnerCode,
           engineerCode: winnerCode,
           gspnId: winnerCode,
-          name: winnerCode,
+          name:
+            appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD'
+              ? resolveDaAvDisplayName({ code: winnerCode, name: winnerCode })
+              : winnerCode,
           tcsScore: 0,
           avgScore: 0,
           displayRank: idx + 1,
@@ -4584,8 +4604,17 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       const sorted = [...pool].sort(sortByRecency);
       newestRecord = mergePqaKpiFromRecords(sorted[0], matchingRecords);
     } else {
-      // Prefer unified MX docs with the richest quarter coverage (so Q3 is not hidden by older month rows).
+      // Prefer DA/AV Master Results or MX Engineer_Wide docs with the richest quarter coverage.
       const sorted = [...matchingRecords].sort((a, b) => {
+        const da = isDaAvUnifiedRecord(a);
+        const db = isDaAvUnifiedRecord(b);
+        if (da && !db) return -1;
+        if (!da && db) return 1;
+        if (da && db) {
+          const ca = listDaAvPresentQuarters(a).length;
+          const cb = listDaAvPresentQuarters(b).length;
+          if (cb !== ca) return cb - ca;
+        }
         const ua = isUnifiedEngineerRecord(a);
         const ub = isUnifiedEngineerRecord(b);
         if (ua && !ub) return -1;
@@ -4601,7 +4630,8 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
         return sortByRecency(a, b);
       });
       newestRecord = sorted[0];
-      if (isUnifiedEngineerRecord(newestRecord)) {
+      // Never run MX recompute on DA/AV docs — that would overwrite format/scores.
+      if (isUnifiedEngineerRecord(newestRecord) && !isDaAvUnifiedRecord(newestRecord)) {
         newestRecord = recomputeUnifiedDerivedScores(newestRecord);
       }
     }
@@ -4612,14 +4642,17 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     // Setup period defaults for profile view
     setSelectedProfileMonth(`${newestRecord.month}-${newestRecord.year}`);
     let qKey = null;
-    if (isUnifiedEngineerRecord(newestRecord)) {
+    if (isDaAvUnifiedRecord(newestRecord)) {
+      const latestQ = pickLatestDaAvQuarter(newestRecord);
+      qKey = latestQ ? `${latestQ}-${newestRecord.year || new Date().getFullYear()}` : null;
+    } else if (isUnifiedEngineerRecord(newestRecord)) {
       const latestQ = pickLatestQuarterWithFinal(newestRecord);
       qKey = latestQ ? `${latestQ}-${newestRecord.year || new Date().getFullYear()}` : null;
     } else {
       const q = getQuarter(newestRecord.month);
       qKey = q ? `${q}-${newestRecord.year}` : null;
     }
-    if (openedByExactCode) {
+    if (openedByExactCode || isDaAvUnifiedRecord(newestRecord)) {
       setProfileViewMode('QUARTERLY');
       if (qKey) setSelectedProfileQuarter(qKey);
     } else {
@@ -5582,18 +5615,33 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
       return;
     }
 
-    // DA / AV engineers use Quarterly Results master (Q1–Q4 wide columns).
+    // DA / AV engineers use Master Results (Q1–Q4 wide columns).
     if (isDaAvTemplate) {
-      const excelBuffer = downloadDaAvUnifiedTemplate();
-      const data = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
-      const url = window.URL.createObjectURL(data);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME.replace('.xlsx', `_${short}.xlsx`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      try {
+        const buf = await fetchDaAvUnifiedTemplateBuffer();
+        const data = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
+        const url = window.URL.createObjectURL(data);
+        const link = document.createElement('a');
+        link.href = `${TCS_DA_AV_UNIFIED_TEMPLATE_PUBLIC_PATH}?v=${encodeURIComponent(TCS_DA_AV_UNIFIED_TEMPLATE_VERSION)}`;
+        link.download = TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME.replace('.xlsx', `_${short}.xlsx`);
+        // Prefer blob download so offline/generated fallback still works.
+        link.href = url;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+      } catch {
+        const excelBuffer = downloadDaAvUnifiedTemplate();
+        const data = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
+        const url = window.URL.createObjectURL(data);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME.replace('.xlsx', `_${short}.xlsx`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+      }
       return;
     }
 
@@ -6231,7 +6279,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
         }
         if (headerRow < 0) {
           message.warning(
-            'No DA/AV KPI header row found. Expected columns: Engineer Code, Partner, ASC, Service Type, Q1 Final, Q2 Final (and Q1/Q2 KPI columns).',
+            'No DA/AV Master Results header row found. Expected columns: Engineer Code, Partner, ASC Name, Product Group, Q1/Q2/Q3 Final Score (+ KPI columns).',
           );
           return;
         }
@@ -6346,11 +6394,21 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
               photoUrl: resolveEngineerPhotoForImport(rec, existing),
               ...(isUnified
                 ? {
-                    quarters: { ...(existing.quarters || {}), ...(rec.quarters || {}) },
+                    quarters: isDaAvUnified
+                      ? mergeDaAvQuarters(existing.quarters || {}, rec.quarters || {})
+                      : { ...(existing.quarters || {}), ...(rec.quarters || {}) },
                     format: isDaAvUnified ? TCS_DA_AV_UNIFIED_FORMAT : TCS_MX_UNIFIED_FORMAT,
                   }
                 : {}),
             };
+            // DA/AV Master Results often ships blank Engineer Name — never overwrite a stored human name with the numeric code.
+            if (isDaAvUnified || appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD') {
+              const preservedName = preferDaAvPersonName(existing, rec, existing?.name, rec?.name);
+              if (preservedName) finalRec.name = preservedName;
+              const existingSba = String(existing?.sbaId || '').trim();
+              const incomingSba = String(rec?.sbaId || '').trim();
+              finalRec.sbaId = existingSba || incomingSba || finalRec.sbaId || '';
+            }
           }
         } else {
           finalRec = { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
@@ -7441,7 +7499,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                         {activeTcs === 'TCS_MX' && tcsMxRoleTab === 'engineers'
                           ? <>Download <strong className="text-zinc-300">MX_Engineer_Performance_Unified_3_Sheets.xlsx</strong>, fill the <strong className="text-zinc-300">Engineer_Wide</strong> sheet (Q1–Q4), then upload. One document per engineer (quarters live on the doc). Search by <strong className="text-zinc-300">Engineer Code</strong> to see organized Q1 / Q2 / Q3 / Q4 results. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
                           : activeTcs === 'TCS_DA' || activeTcs === 'TCS_AV'
-                            ? <>Download the single-sheet <strong className="text-zinc-300">TCS_DA_AV_KPI_Template</strong> (Engineer Name first, then Code, Partner, ASC, Service Type, Q1/Q2 KPIs), fill rows, then upload. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
+                            ? <>Download <strong className="text-zinc-300">DA_AV_Q1_Q2_Q3_Unified_Review</strong> (Master Results: Engineer Code, Partner, ASC, Product Group, Q1–Q4 finals + KPIs), fill rows, then upload. Search uses Engineer Code. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
                             : <>Download the template, upload Excel, then manage records in the registry below. <strong className="text-zinc-300">{tcsMxRoleTab === 'receptionists' ? 'GSPN ID' : `${getTcsMxRolePersonLabel(tcsMxRoleTab)} Code`}</strong> is the search ID. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>}
                       </p>
                     </div>
@@ -8441,7 +8499,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   </p>
                   <ul className="list-disc pl-5 space-y-2 text-xs">
                     <li>MX engineers: upload <strong className="text-zinc-200">MX_Engineer_Performance_Unified_3_Sheets.xlsx</strong> (sheet <strong className="text-zinc-200">Engineer_Wide</strong>). One Firestore document per engineer with Q1–Q4 blocks; Final Result average drives the tier. Search by Engineer Code to open organized quarter KPIs.</li>
-                    <li>DA / AV engineers: upload the single-sheet <strong className="text-zinc-200">TCS_DA_AV_KPI_Template</strong> (Q1 Final / Q2 Final + KPIs). One row per engineer.</li>
+                    <li>DA / AV engineers: upload <strong className="text-zinc-200">DA_AV_Q1_Q2_Q3_Unified_Review.xlsx</strong> (sheet <strong className="text-zinc-200">Master Results</strong>). One row per engineer with Q1–Q4 blocks; search by Engineer Code.</li>
                     <li>Use the Excel template column <strong className="text-zinc-200">Engineer Code</strong> as the unique ID engineers type in search.</li>
                     <li>Quarterly views aggregate months within the same calendar quarter; set Quarter / Year / Product (MX, DA, or AV) in the sheet.</li>
                     <li>Leaderboard order uses your uploaded TCS Score (or calculated fallbacks from column data).</li>
@@ -8867,7 +8925,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                   ? 'Galaxy Consultant KPI: number of Galaxy Consultant tickets.'
                                   : isDaAvExactProfile
                                     ? (eng?.quarters
-                                      ? 'Choose Q1 or Q2 to view that quarter’s DA/AV KPIs. TCS Rank above is the average of available Final Scores.'
+                                      ? 'Choose Q1 / Q2 / Q3 / Q4 to view Master Results KPIs. Q1 uses ratio criteria; Q2–Q4 use points (RNPS, REDO, Training, ST Con, MJ %, Complete Repair, Kahoot, HASS, Repair Volume). TCS Rank above is the average Final Score.'
                                       : 'DA/AV criteria from uploaded sheet: SSR, REDO, Chatbot, HASS, Acc Core Parts (VD), Training Attendance, Linkage ratio. Ranking score uses Final Score.')
                                   : isUnifiedEngineerRecord(eng)
                                     ? 'Choose Q1 / Q2 / Q3 / Q4 to view Engineer_Wide KPIs. Q1 uses SSR / RRR90 / IQC Skip / Core Parts… — Q2–Q4 use LCD-OCTA / PBA / Multi Parts / RRR30 / Maintenance / OQC… Percent cells show 0–100 (e.g. 21.9%). TCS Rank above is the average of available Final Results.'
@@ -8927,22 +8985,24 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                 <MetricBar label="Galaxy consultant tickets" value={parseFloat(eng.galaxyConsultantTickets || 0)} max={60} suffix="" target={40} />
                               </div>
                             ) : isDaAvExactProfile ? (
-                              eng?.quarters ? (
+                              eng?.quarters || isDaAvUnifiedRecord(eng) ? (
                               (() => {
-                                const presentQs = Object.keys(eng.quarters || {}).filter((q) => eng.quarters[q]?.present).sort();
-                                const allQs = Object.keys(eng.quarters || {}).sort();
-                                const qKeys = allQs.length ? allQs : ['Q1', 'Q2'];
+                                const presentQs = listDaAvPresentQuarters(eng);
+                                const qKeys = ['Q1', 'Q2', 'Q3', 'Q4'];
                                 const activeQ =
                                   (selectedProfileQuarter && qKeys.includes(String(selectedProfileQuarter).split('-')[0].toUpperCase())
                                     ? String(selectedProfileQuarter).split('-')[0].toUpperCase()
                                     : null)
+                                  || pickLatestDaAvQuarter(eng)
                                   || presentQs[presentQs.length - 1]
                                   || qKeys[0];
                                 const qBlock = eng.quarters?.[activeQ];
                                 const qPresent = Boolean(qBlock?.present);
                                 const qFinal = getDaAvQuarterFinal(eng, activeQ);
                                 const avgFinal = getDaAvAverageFinal(eng);
-                                const kpiCards = getDaAvQuarterKpiCards(activeQ, qBlock?.metrics || {});
+                                const resolvedMetrics = resolveDaAvQuarterMetrics(eng, activeQ);
+                                const kpiCards = getDaAvQuarterKpiCards(activeQ, resolvedMetrics, eng);
+                                const hasKpiDetail = daAvQuarterHasKpiDetail(resolvedMetrics);
                                 return (
                                   <div className="space-y-6">
                                     <div>
@@ -8978,7 +9038,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                           <p className="text-[9px] text-zinc-500 mt-1 uppercase tracking-widest">
                                             {activeQ === 'Q1'
                                               ? 'SSR · REDO · Chatbot · HASS · Acc Core Parts · Training · Linkage'
-                                              : 'RNPS · REDO · Training · ST Con · MJ % · Complete Repair · Kahoot · HASS · Repair Volume'}
+                                              : 'RNPS · REDO · Training · ST Con · MJ % · Complete Repair · Kahoot · Total · HASS · Repair Volume'}
                                           </p>
                                         </div>
                                         <div className="text-left sm:text-right">
@@ -8994,16 +9054,23 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                         <p className="text-amber-400/90 text-sm font-bold">
                                           {qBlock?.notes || eng.notes || `No ${activeQ} record for this engineer.`}
                                         </p>
-                                      ) : (
-                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                                          {kpiCards.map((card) => (
-                                            <div key={card.label} className="rounded-2xl border border-white/10 bg-black/40 px-4 py-3">
-                                              <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{card.label}</p>
-                                              <p className="text-lg font-black text-white mt-1 tabular-nums">{formatDaAvKpiValue(card)}</p>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
+                                      ) : !hasKpiDetail ? (
+                                        <p className="text-amber-400/90 text-sm font-bold">
+                                          {activeQ} Final is saved, but point KPIs are missing on this record. Re-upload{' '}
+                                          <span className="text-white">DA_AV_Q1_Q2_Q3_Unified_Review</span> from Admin to load RNPS, REDO, Training, ST Con, MJ %, Complete Repair, Kahoot, HASS, and Repair Volume.
+                                        </p>
+                                      ) : null}
+
+                                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                                        {kpiCards.map((card) => (
+                                          <div key={card.label} className="rounded-2xl border border-white/10 bg-black/40 px-4 py-3">
+                                            <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{card.label}</p>
+                                            <p className="text-lg font-black text-white mt-1 tabular-nums">
+                                              {qPresent ? formatDaAvKpiValue(card) : 'N/A'}
+                                            </p>
+                                          </div>
+                                        ))}
+                                      </div>
                                     </div>
                                   </div>
                                 );
@@ -9339,23 +9406,25 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   if (
                     !isPqaMode &&
                     (appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD') &&
-                    selectedEngineer?.quarters
+                    (selectedEngineer?.quarters || isDaAvUnifiedRecord(selectedEngineer))
                   ) {
                     const uEng = selectedEngineer;
-                    const presentQs = Object.keys(uEng.quarters || {}).filter((q) => uEng.quarters[q]?.present).sort();
-                    const allQs = Object.keys(uEng.quarters || {}).sort();
-                    const qKeys = allQs.length ? allQs : ['Q1', 'Q2'];
+                    const presentQs = listDaAvPresentQuarters(uEng);
+                    const qKeys = ['Q1', 'Q2', 'Q3', 'Q4'];
                     const avgFinal = getDaAvAverageFinal(uEng);
                     const activeQ =
                       (selectedProfileQuarter && qKeys.includes(String(selectedProfileQuarter).split('-')[0].toUpperCase())
                         ? String(selectedProfileQuarter).split('-')[0].toUpperCase()
                         : null)
+                      || pickLatestDaAvQuarter(uEng)
                       || presentQs[presentQs.length - 1]
                       || qKeys[0];
                     const qBlock = uEng.quarters?.[activeQ];
                     const qPresent = Boolean(qBlock?.present);
                     const qFinal = getDaAvQuarterFinal(uEng, activeQ);
-                    const kpiCards = getDaAvQuarterKpiCards(activeQ, qBlock?.metrics || {});
+                    const resolvedMetrics = resolveDaAvQuarterMetrics(uEng, activeQ);
+                    const kpiCards = getDaAvQuarterKpiCards(activeQ, resolvedMetrics, uEng);
+                    const hasKpiDetail = daAvQuarterHasKpiDetail(resolvedMetrics);
 
                     return (
                       <div className="space-y-8">
@@ -9403,11 +9472,15 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                               <p className="text-amber-400/90 text-sm font-bold text-center md:text-left">
                                 {qBlock?.notes || uEng.notes || `No ${activeQ} record for this engineer.`}
                               </p>
+                            ) : !hasKpiDetail ? (
+                              <p className="text-amber-400/90 text-sm font-bold text-center md:text-left">
+                                {activeQ} Final is saved, but point KPIs are missing on this record. Re-upload DA_AV_Q1_Q2_Q3_Unified_Review from Admin to load the criteria values.
+                              </p>
                             ) : (
                               <p className="text-zinc-400 text-xs text-center md:text-left">
                                 {activeQ === 'Q1'
                                   ? 'Q1 criteria: SSR, REDO, Chatbot, HASS, Acc Core Parts, Training Attendance, Linkage Ratio.'
-                                  : 'Q2 criteria: RNPS, REDO, Training Attendance, ST Con, MJ %, Complete Repair, Kahoot, HASS, Repair Volume.'}
+                                  : `${activeQ} criteria: RNPS, REDO, Training Attendance, ST Con, MJ %, Complete Repair, Kahoot, Total Points, HASS, Repair Volume.`}
                               </p>
                             )}
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
