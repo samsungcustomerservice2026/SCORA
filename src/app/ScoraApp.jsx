@@ -6496,21 +6496,38 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
       <Header
         onHome={() => {
           if (isAdminPortal) {
-            setView(isLogged ? 'ADMIN_DASHBOARD' : 'ADMIN_LOGIN');
-          } else {
-            setView('HOME');
+            // Samsung / SCORA brand → leave Admin Portal and return to main home
+            if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admin')) {
+              window.location.assign('/');
+              return;
+            }
+            setIsAdminPortal(false);
+            setAppMode(null);
+            setPortalRealm(null);
+            viewStackRef.current = ['APP_SELECTION'];
+            setView('APP_SELECTION');
+            return;
           }
+          setView('HOME');
         }}
         onLogoClick={() => {
           if (isAdminPortal) {
-            viewStackRef.current = [isLogged ? 'ADMIN_DASHBOARD' : 'ADMIN_LOGIN'];
-            setView(isLogged ? 'ADMIN_DASHBOARD' : 'ADMIN_LOGIN');
-          } else {
-            viewStackRef.current = ['APP_SELECTION'];
+            // Same as home: brand mark exits Admin Portal to the public gateway
+            if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admin')) {
+              window.location.assign('/');
+              return;
+            }
+            setIsAdminPortal(false);
             setAppMode(null);
             setPortalRealm(null);
+            viewStackRef.current = ['APP_SELECTION'];
             setView('APP_SELECTION');
+            return;
           }
+          viewStackRef.current = ['APP_SELECTION'];
+          setAppMode(null);
+          setPortalRealm(null);
+          setView('APP_SELECTION');
         }}
         appMode={appMode}
         isAdminPortal={isAdminPortal}
