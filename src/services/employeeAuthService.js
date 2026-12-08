@@ -1,5 +1,6 @@
 /**
  * Employee signup/login — Firebase Authentication ONLY.
+ * Staff identity = GSPN + engineer code (bound once) + staffRole.
  * No SHA-256 Firestore password fallback. No localStorage as auth proof.
  */
 import {
@@ -13,10 +14,27 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, collection, query, limit, where, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import { CONSULTANT_FIRESTORE, EMPLOYEE_STATUS, EMPLOYEE_PRODUCT_LINE } from '../lib/consultants/constants';
+import {
+  CONSULTANT_FIRESTORE,
+  EMPLOYEE_STATUS,
+  EMPLOYEE_PRODUCT_LINE,
+  EMPLOYEE_STAFF_ROLE,
+} from '../lib/consultants/constants';
 import { createEmptyEmployeeProfile } from '../lib/consultants/schema';
 
 const { employees: EMPLOYEES, employeeIndex: INDEX, progress: PROGRESS } = CONSULTANT_FIRESTORE;
+
+/** TCS roster collections used to validate engineer / front-desk codes. */
+const ROSTER_BY_ROLE = Object.freeze({
+  [EMPLOYEE_STAFF_ROLE.ENGINEER]: {
+    [EMPLOYEE_PRODUCT_LINE.MX]: ['engineers'],
+    [EMPLOYEE_PRODUCT_LINE.CE]: ['tcs_da_engineers', 'tcs_vd_engineers'],
+  },
+  [EMPLOYEE_STAFF_ROLE.FRONT_DESK]: {
+    [EMPLOYEE_PRODUCT_LINE.MX]: ['tcs_mx_receptionists'],
+    [EMPLOYEE_PRODUCT_LINE.CE]: ['tcs_mx_receptionists'],
+  },
+});
 
 let persistenceReady = false;
 
@@ -38,12 +56,25 @@ function normalizeGspn(gspnId) {
   return String(gspnId || '').trim().toUpperCase().replace(/\s+/g, '');
 }
 
+export function normalizeEngineerCode(code) {
+  return String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function normalizeStaffRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  return Object.values(EMPLOYEE_STAFF_ROLE).includes(r) ? r : '';
+}
+
 function indexKeyForEmail(email) {
   return `email_${normalizeEmail(email)}`;
 }
 
 function indexKeyForGspn(gspnId) {
   return `gspn_${normalizeGspn(gspnId)}`;
+}
+
+function indexKeyForCode(engineerCode) {
+  return `code_${normalizeEngineerCode(engineerCode)}`;
 }
 
 function mapAuthError(err) {
@@ -57,19 +88,67 @@ function mapAuthError(err) {
   if (code === 'auth/invalid-email') return new Error('Enter a valid email address.');
   if (code === 'auth/weak-password') return new Error('Password must be at least 6 characters.');
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-    return new Error('Incorrect GSPN/email or password.');
+    return new Error('Incorrect GSPN/email/engineer code or password.');
   }
   return new Error(err?.message || 'Authentication failed');
 }
 
+function rosterCodeCandidates(row) {
+  return [row?.code, row?.engineerCode, row?.gspnId, row?.sbaId]
+    .map((v) => normalizeEngineerCode(v))
+    .filter(Boolean);
+}
+
+/**
+ * Look up a TCS roster row by engineer/receptionist code for the chosen role + product line.
+ * @returns {{ found: boolean, collection?: string, id?: string, name?: string, code?: string }}
+ */
+export async function lookupRosterByCode({ engineerCode, staffRole, productLine } = {}) {
+  const code = normalizeEngineerCode(engineerCode);
+  const role = normalizeStaffRole(staffRole);
+  const line = Object.values(EMPLOYEE_PRODUCT_LINE).includes(productLine)
+    ? productLine
+    : EMPLOYEE_PRODUCT_LINE.MX;
+
+  if (!code) return { found: false };
+  if (!role) throw new Error('Select a role: Engineer or Front desk.');
+
+  const collections = ROSTER_BY_ROLE[role]?.[line] || [];
+  for (const collectionName of collections) {
+    const snap = await getDocs(collection(db, collectionName));
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      if (data.hidden) continue;
+      if (rosterCodeCandidates(data).includes(code)) {
+        return {
+          found: true,
+          collection: collectionName,
+          id: d.id,
+          name: String(data.name || data.displayName || '').trim(),
+          code,
+        };
+      }
+    }
+  }
+  return { found: false, code };
+}
+
 /**
  * Public index lookup — used during signup to block duplicates before Auth create.
- * @returns {{ emailTaken: boolean, gspnTaken: boolean, email?: string, gspnId?: string }}
+ * @returns {{ emailTaken: boolean, gspnTaken: boolean, codeTaken: boolean, email?: string, gspnId?: string, engineerCode?: string }}
  */
-export async function checkEmployeeAvailability({ email, gspnId } = {}) {
+export async function checkEmployeeAvailability({ email, gspnId, engineerCode } = {}) {
   const em = normalizeEmail(email);
   const gspn = normalizeGspn(gspnId);
-  const result = { emailTaken: false, gspnTaken: false, email: em || undefined, gspnId: gspn || undefined };
+  const code = normalizeEngineerCode(engineerCode);
+  const result = {
+    emailTaken: false,
+    gspnTaken: false,
+    codeTaken: false,
+    email: em || undefined,
+    gspnId: gspn || undefined,
+    engineerCode: code || undefined,
+  };
 
   const reads = [];
   if (gspn) {
@@ -94,6 +173,17 @@ export async function checkEmployeeAvailability({ email, gspnId } = {}) {
         }),
     );
   }
+  if (code) {
+    reads.push(
+      getDoc(doc(db, INDEX, indexKeyForCode(code)))
+        .then((snap) => {
+          if (snap.exists()) result.codeTaken = true;
+        })
+        .catch((err) => {
+          if (!/permission|insufficient/i.test(String(err?.message || err?.code || ''))) throw err;
+        }),
+    );
+  }
   await Promise.all(reads);
   return result;
 }
@@ -107,15 +197,30 @@ export async function getEmployeeProfile(uid) {
   return { uid: snap.id, ...safe };
 }
 
+/** True when a logged-in employee still needs the one-time code bind. */
+export function employeeNeedsCodeLink(profile) {
+  if (!profile?.uid) return false;
+  return !normalizeEngineerCode(profile.engineerCode) || !normalizeStaffRole(profile.staffRole);
+}
+
+/**
+ * Resolve loginId → Auth email.
+ * Accepts email, GSPN, or bound engineer code.
+ */
 export async function resolveEmailFromLoginId(loginId) {
   const raw = String(loginId || '').trim();
   if (!raw) return '';
   if (raw.includes('@')) return normalizeEmail(raw);
 
   const gspn = normalizeGspn(raw);
-  const snap = await getDoc(doc(db, INDEX, indexKeyForGspn(gspn)));
-  if (snap.exists() && snap.data()?.email) return normalizeEmail(snap.data().email);
-  throw new Error('GSPN account not found. Use your email or sign up first.');
+  const gspnSnap = await getDoc(doc(db, INDEX, indexKeyForGspn(gspn)));
+  if (gspnSnap.exists() && gspnSnap.data()?.email) return normalizeEmail(gspnSnap.data().email);
+
+  const code = normalizeEngineerCode(raw);
+  const codeSnap = await getDoc(doc(db, INDEX, indexKeyForCode(code)));
+  if (codeSnap.exists() && codeSnap.data()?.email) return normalizeEmail(codeSnap.data().email);
+
+  throw new Error('Account not found. Use your email, GSPN, or engineer code — or sign up first.');
 }
 
 async function writeProfileIndexes(profile) {
@@ -125,15 +230,61 @@ async function writeProfileIndexes(profile) {
     uid: profile.uid,
     email: profile.email,
     gspnId: profile.gspnId,
+    engineerCode: profile.engineerCode || '',
   });
   await setDoc(doc(db, INDEX, indexKeyForEmail(profile.email)), {
     uid: profile.uid,
     email: profile.email,
     gspnId: profile.gspnId,
+    engineerCode: profile.engineerCode || '',
   });
+  if (profile.engineerCode) {
+    await setDoc(doc(db, INDEX, indexKeyForCode(profile.engineerCode)), {
+      uid: profile.uid,
+      email: profile.email,
+      gspnId: profile.gspnId,
+      engineerCode: profile.engineerCode,
+    });
+  }
 }
 
-export async function signUpEmployee({ email, gspnId, phone, password, confirmPassword, displayName, productLine }) {
+async function assertCodeBindable({ engineerCode, staffRole, productLine, excludeUid } = {}) {
+  const code = normalizeEngineerCode(engineerCode);
+  const role = normalizeStaffRole(staffRole);
+  if (!role) throw new Error('Select a role: Engineer or Front desk.');
+  if (!code) throw new Error('Engineer code is required.');
+
+  const avail = await checkEmployeeAvailability({ engineerCode: code });
+  if (avail.codeTaken) {
+    const snap = await getDoc(doc(db, INDEX, indexKeyForCode(code)));
+    const ownerUid = snap.exists() ? snap.data()?.uid : null;
+    if (!excludeUid || ownerUid !== excludeUid) {
+      throw new Error('This engineer code is already linked to another account.');
+    }
+  }
+
+  const roster = await lookupRosterByCode({ engineerCode: code, staffRole: role, productLine });
+  if (!roster.found) {
+    throw new Error(
+      role === EMPLOYEE_STAFF_ROLE.FRONT_DESK
+        ? 'Engineer code not found on the front desk roster. Check the code with your lead.'
+        : 'Engineer code not found on the TCS roster. Check the code with your lead.',
+    );
+  }
+  return { code, role, roster };
+}
+
+export async function signUpEmployee({
+  email,
+  gspnId,
+  phone,
+  password,
+  confirmPassword,
+  displayName,
+  productLine,
+  staffRole,
+  engineerCode,
+}) {
   await ensurePersistence();
   const em = normalizeEmail(email);
   const gspn = normalizeGspn(gspnId);
@@ -142,38 +293,63 @@ export async function signUpEmployee({ email, gspnId, phone, password, confirmPa
     throw new Error('Passwords do not match.');
   }
 
+  const line = Object.values(EMPLOYEE_PRODUCT_LINE).includes(productLine)
+    ? productLine
+    : EMPLOYEE_PRODUCT_LINE.MX;
+
+  let bind;
   try {
-    const avail = await checkEmployeeAvailability({ email: em, gspnId: gspn });
+    bind = await assertCodeBindable({ engineerCode, staffRole, productLine: line });
+  } catch (err) {
+    if (/permission|insufficient/i.test(String(err?.message || err?.code || ''))) {
+      throw new Error(
+        'Missing or insufficient permissions. Publish updated firestore.rules (employee_index public get + self create).',
+      );
+    }
+    throw err;
+  }
+
+  try {
+    const avail = await checkEmployeeAvailability({
+      email: em,
+      gspnId: gspn,
+      engineerCode: bind.code,
+    });
     if (avail.gspnTaken) throw new Error('This GSPN account is already registered. Please log in.');
     if (avail.emailTaken) throw new Error('This email is already registered. Please log in.');
+    if (avail.codeTaken) throw new Error('This engineer code is already linked to another account.');
   } catch (err) {
-    if (/already registered/i.test(String(err?.message || ''))) throw err;
-    // permission-denied on old live rules — continue; Auth create still enforces email uniqueness
+    if (/already registered|already linked/i.test(String(err?.message || ''))) throw err;
     if (!/permission|insufficient/i.test(String(err?.message || err?.code || ''))) throw mapAuthError(err);
   }
 
   try {
     const cred = await createUserWithEmailAndPassword(auth, em, password);
-    if (displayName) {
+    const name = String(displayName || bind.roster?.name || '').trim();
+    if (name) {
       try {
-        await updateProfile(cred.user, { displayName });
+        await updateProfile(cred.user, { displayName: name });
       } catch {
         /* ignore */
       }
     }
     const profile = {
-      ...createEmptyEmployeeProfile(),
-      uid: cred.user.uid,
-      email: em,
-      gspnId: gspn,
-      phone: String(phone || '').trim(),
-      displayName: String(displayName || '').trim(),
-      productLine: productLine || EMPLOYEE_PRODUCT_LINE.MX,
+      ...createEmptyEmployeeProfile({
+        uid: cred.user.uid,
+        email: em,
+        gspnId: gspn,
+        phone: String(phone || '').trim(),
+        displayName: name,
+        productLine: line,
+        staffRole: bind.role,
+        engineerCode: bind.code,
+      }),
       status: EMPLOYEE_STATUS.ACTIVE,
       createdAt: new Date().toISOString(),
       authProvider: 'firebase',
+      rosterCollection: bind.roster?.collection || '',
+      rosterDocId: bind.roster?.id || '',
     };
-    // Never persist password material in Firestore
     delete profile.passwordHash;
     delete profile.passwordSalt;
     await writeProfileIndexes(profile);
@@ -188,6 +364,50 @@ export async function signUpEmployee({ email, gspnId, phone, password, confirmPa
   }
 }
 
+/**
+ * One-time bind for legacy accounts that signed up before engineer code was required.
+ */
+export async function linkEmployeeEngineerCode({ staffRole, engineerCode, productLine } = {}) {
+  await ensurePersistence();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Sign in first, then link your engineer code.');
+
+  const existing = await getEmployeeProfile(uid);
+  if (!existing) throw new Error('Employee profile missing. Contact an administrator.');
+  if (normalizeEngineerCode(existing.engineerCode) && normalizeStaffRole(existing.staffRole)) {
+    return existing;
+  }
+
+  const line =
+    Object.values(EMPLOYEE_PRODUCT_LINE).includes(productLine || existing.productLine)
+      ? productLine || existing.productLine
+      : EMPLOYEE_PRODUCT_LINE.MX;
+
+  const bind = await assertCodeBindable({
+    engineerCode,
+    staffRole,
+    productLine: line,
+    excludeUid: uid,
+  });
+
+  const patch = {
+    staffRole: bind.role,
+    engineerCode: bind.code,
+    productLine: line,
+    rosterCollection: bind.roster?.collection || '',
+    rosterDocId: bind.roster?.id || '',
+    updatedAt: new Date().toISOString(),
+  };
+  if (!existing.displayName && bind.roster?.name) {
+    patch.displayName = bind.roster.name;
+  }
+
+  await updateDoc(doc(db, EMPLOYEES, uid), patch);
+  const profile = { ...existing, ...patch };
+  await writeProfileIndexes(profile);
+  return getEmployeeProfile(uid);
+}
+
 export async function signInEmployee({ loginId, password }) {
   await ensurePersistence();
   const email = await resolveEmailFromLoginId(loginId);
@@ -198,7 +418,6 @@ export async function signInEmployee({ loginId, password }) {
       await signOut(auth);
       throw new Error('Employee profile missing. Contact an administrator.');
     }
-    // Purge any legacy localStorage auth session
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('employeeSession_v1');
@@ -224,19 +443,30 @@ export async function signOutEmployee() {
 }
 
 export function subscribeEmployeeAuth(callback) {
-  ensurePersistence();
-  return onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-      callback({ user: null, profile: null });
-      return;
-    }
-    try {
-      const profile = await getEmployeeProfile(user.uid);
-      callback({ user, profile });
-    } catch (err) {
-      callback({ user, profile: null, error: err });
-    }
+  void ensurePersistence();
+  let cancelled = false;
+  const unsub = onAuthStateChanged(auth, (user) => {
+    // Defer so Firebase's possible sync first callback never setStates during subscribe/mount.
+    queueMicrotask(async () => {
+      if (cancelled) return;
+      if (!user) {
+        callback({ user: null, profile: null });
+        return;
+      }
+      try {
+        const profile = await getEmployeeProfile(user.uid);
+        if (cancelled) return;
+        callback({ user, profile });
+      } catch (err) {
+        if (cancelled) return;
+        callback({ user, profile: null, error: err });
+      }
+    });
   });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
 }
 
 /** Admin password reset must go through Firebase Auth Admin SDK API — client cannot set hashes. */
@@ -253,7 +483,6 @@ export async function adminDeleteEmployee(uid) {
   try {
     return await authJson('/api/admin/employees/delete', { uid });
   } catch (err) {
-    // No service account locally — fall back to Firestore-only cleanup from the admin client.
     if (err?.code === 'admin_not_configured' || /Admin SDK required/i.test(String(err?.message || ''))) {
       const result = await deleteEmployeeFirestoreClient(uid);
       return {
@@ -276,12 +505,12 @@ export async function deleteEmployeeFirestoreClient(uid) {
   const profile = await getEmployeeProfile(uid);
   const email = normalizeEmail(profile?.email);
   const gspnId = normalizeGspn(profile?.gspnId);
+  const engineerCode = normalizeEngineerCode(profile?.engineerCode);
 
   const progressSnap = await getDocs(query(collection(db, PROGRESS), where('uid', '==', uid)));
   const refs = progressSnap.docs.map((d) => d.ref);
   refs.push(doc(db, EMPLOYEES, uid));
 
-  // Only clear index docs that still point at this uid (safe with duplicates).
   if (gspnId) {
     const gRef = doc(db, INDEX, indexKeyForGspn(gspnId));
     const gSnap = await getDoc(gRef);
@@ -292,6 +521,11 @@ export async function deleteEmployeeFirestoreClient(uid) {
     const eSnap = await getDoc(eRef);
     if (eSnap.exists() && eSnap.data()?.uid === uid) refs.push(eRef);
   }
+  if (engineerCode) {
+    const cRef = doc(db, INDEX, indexKeyForCode(engineerCode));
+    const cSnap = await getDoc(cRef);
+    if (cSnap.exists() && cSnap.data()?.uid === uid) refs.push(cRef);
+  }
 
   for (let i = 0; i < refs.length; i += 400) {
     const batch = writeBatch(db);
@@ -299,7 +533,7 @@ export async function deleteEmployeeFirestoreClient(uid) {
     await batch.commit();
   }
 
-  return { ok: true, uid, email, gspnId, authDeleted: false };
+  return { ok: true, uid, email, gspnId, engineerCode, authDeleted: false };
 }
 
 export async function listEmployees({ max = 200 } = {}) {

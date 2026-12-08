@@ -1,10 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { subscribeEmployeeAuth, signOutEmployee } from '../services/employeeAuthService';
+import {
+  getEmployeeProfile,
+  subscribeEmployeeAuth,
+  signOutEmployee,
+} from '../services/employeeAuthService';
 
 /**
- * Firebase Auth session for Samsung employees (GSPN).
+ * Firebase Auth session for Samsung employees (GSPN + engineer code).
  */
 export function useEmployeeAuth() {
   const [user, setUser] = useState(null);
@@ -13,13 +17,16 @@ export function useEmployeeAuth() {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let alive = true;
     const unsub = subscribeEmployeeAuth(({ user: u, profile: p, error: err }) => {
+      if (!alive) return;
       setUser(u || null);
       setProfile(p || null);
       setError(err || '');
       setLoading(false);
     });
     return () => {
+      alive = false;
       try {
         unsub();
       } catch {
@@ -27,6 +34,18 @@ export function useEmployeeAuth() {
       }
     };
   }, []);
+
+  async function refreshProfile() {
+    if (!user?.uid) return null;
+    try {
+      const p = await getEmployeeProfile(user.uid);
+      setProfile(p);
+      return p;
+    } catch (err) {
+      setError(err?.message || 'Could not refresh profile');
+      return null;
+    }
+  }
 
   async function logout() {
     await signOutEmployee();
@@ -40,6 +59,7 @@ export function useEmployeeAuth() {
     loading,
     error,
     isLoggedIn: !!user && !!profile,
+    refreshProfile,
     logout,
   };
 }
