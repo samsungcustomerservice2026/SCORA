@@ -67,6 +67,7 @@ import GoGoQaPanel from '../components/admin/GoGoQaPanel';
 import EmployeeAuthModal from '../components/employee/EmployeeAuthModal';
 import EmployeeDashboard from '../components/employee/EmployeeDashboard';
 import ConsultantViewer from '../components/employee/ConsultantViewer';
+import SignInGatewayModal from '../components/auth/SignInGatewayModal';
 import AddToHomeScreenSheet from '../components/pwa/AddToHomeScreenSheet';
 import NotifyAlertsBanner from '../components/pwa/NotifyAlertsBanner';
 import PublicLinkQr from '../components/admin/PublicLinkQr';
@@ -2904,6 +2905,15 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     logout: employeeLogout,
   } = useEmployeeAuth();
   const [showEmployeeAuth, setShowEmployeeAuth] = useState(false);
+  const [showSignInGateway, setShowSignInGateway] = useState(false);
+  const [adminLoginFromPortal, setAdminLoginFromPortal] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('from') === 'portal';
+    } catch {
+      return false;
+    }
+  });
   const [activeConsultantId, setActiveConsultantId] = useState(null);
   const [gogoTipCompleteNonce, setGogoTipCompleteNonce] = useState(0);
 
@@ -6429,6 +6439,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
     !!showPhotoAuth ||
     !!portalLaunchBusy ||
     !!showEmployeeAuth ||
+    !!showSignInGateway ||
     view === 'SAMSUNG_ACADEMY_SURVEY' ||
     view === 'FEEDBACK';
 
@@ -6459,7 +6470,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
         brandReplayKey={view}
         employeeLoggedIn={employeeLoggedIn}
         employeeLabel={employeeProfile?.gspnId || employeeProfile?.email || 'Profile'}
-        onEmployeeSignIn={() => setShowEmployeeAuth(true)}
+        onEmployeeSignIn={() => setShowSignInGateway(true)}
         onEmployeeDashboard={() => navigateTo('EMPLOYEE_DASHBOARD')}
         onEmployeeSignOut={async () => {
           await employeeLogout();
@@ -7211,11 +7222,20 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             <div className="max-w-md mx-auto pt-24 space-y-12 animate-in fade-in zoom-in-95 duration-700">
               <div className="text-left space-y-4">
                 <div className="flex items-center gap-4">
-                  <div className="h-[2px] w-12 bg-white" />
-                  <span className="text-[10px] font-black uppercase tracking-[0.5em] text-zinc-500">Secure Gateway</span>
+                  <div className="h-[2px] w-12 bg-amber-400" />
+                  <span className="text-[10px] font-black uppercase tracking-[0.5em] text-amber-400">Admin Portal</span>
                 </div>
-                <h2 className="text-6xl font-black tracking-tighter text-white uppercase italic leading-none">TERMINAL<br />LOGIN</h2>
-                <p className="text-zinc-600 text-sm font-medium">Authentication required for management node access.</p>
+                <h2 className="text-6xl font-black tracking-tighter text-white uppercase italic leading-none">ADMIN<br />LOGIN</h2>
+                <p className="text-zinc-500 text-sm font-medium">
+                  Admin credentials only — not the staff GSPN Sign in used on the main portal.
+                </p>
+                {adminLoginFromPortal && (
+                  <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+                    <p className="text-[11px] text-amber-200/90 font-medium leading-relaxed">
+                      You opened Admin Portal from the main portal Sign in menu. Enter your admin Access ID and password here.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <form
@@ -7265,10 +7285,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 </button>
                 <button
                   type="button"
-                  onClick={() => setView('HOME')}
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      window.location.assign('/');
+                      return;
+                    }
+                    setView('HOME');
+                  }}
                   className="w-full text-zinc-600 text-[10px] font-black uppercase tracking-[0.4em] hover:text-white transition-colors py-4"
                 >
-                  Abort Connection
+                  {adminLoginFromPortal ? 'Back to main portal' : 'Abort Connection'}
                 </button>
                 <div className="flex justify-center">
                   <button
@@ -11134,6 +11160,26 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
           }}
         />
       )}
+
+      <SignInGatewayModal
+        open={showSignInGateway}
+        onClose={() => setShowSignInGateway(false)}
+        onChooseStaff={() => {
+          setShowSignInGateway(false);
+          setShowEmployeeAuth(true);
+        }}
+        onChooseAdmin={() => {
+          setShowSignInGateway(false);
+          if (typeof window !== 'undefined') {
+            window.location.assign('/admin?from=portal');
+            return;
+          }
+          setAdminLoginFromPortal(true);
+          setIsAdminPortal(true);
+          setView('ADMIN_LOGIN');
+          viewStackRef.current = ['ADMIN_LOGIN'];
+        }}
+      />
 
       <EmployeeAuthModal
         open={showEmployeeAuth}
