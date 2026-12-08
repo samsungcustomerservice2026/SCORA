@@ -214,11 +214,33 @@ export function isUnifiedEngineerRecord(eng) {
   return eng?.format === TCS_MX_UNIFIED_FORMAT || (eng?.quarters && typeof eng.quarters === 'object');
 }
 
+export function emptyUnifiedQuarterBlock(notes = '') {
+  return {
+    present: false,
+    finalResult: null,
+    metrics: {},
+    notes: notes || '',
+  };
+}
+
+/** Ensure Q1–Q4 keys always exist on a quarters map (missing ≠ zero). */
+export function normalizeUnifiedQuarters(quarters = {}) {
+  const out = {};
+  for (const q of TCS_MX_UNIFIED_QUARTER_KEYS) {
+    const block = quarters?.[q] || quarters?.[q.toLowerCase()];
+    out[q] = block && typeof block === 'object' ? { ...emptyUnifiedQuarterBlock(), ...block } : emptyUnifiedQuarterBlock();
+  }
+  return out;
+}
+
 export function listPresentQuarters(eng) {
-  if (!eng?.quarters) return [];
-  return Object.keys(eng.quarters)
-    .filter((q) => eng.quarters[q]?.present)
-    .sort();
+  const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
+  return TCS_MX_UNIFIED_QUARTER_KEYS.filter((q) => {
+    const block = quarters[q];
+    if (!block) return false;
+    if (block.present) return true;
+    return block.finalResult != null && Number.isFinite(Number(block.finalResult));
+  });
 }
 
 /** Always show Q1–Q4 tabs in search/dossier, merging any extra keys from the doc. */
@@ -231,10 +253,14 @@ export function listUnifiedQuarterKeys(eng) {
   return [...merged].sort();
 }
 
-/** Average of non-null Final Results across present quarters. */
+/**
+ * Average Final Results across every available quarter (Q1 and/or Q2 and/or Q3 and/or Q4).
+ * Missing quarters are skipped — never treated as 0.
+ */
 export function getUnifiedAverageFinalResult(eng) {
-  const vals = listPresentQuarters(eng)
-    .map((q) => eng.quarters[q]?.finalResult)
+  const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
+  const vals = TCS_MX_UNIFIED_QUARTER_KEYS
+    .map((q) => quarters[q]?.finalResult)
     .filter((v) => v != null && Number.isFinite(Number(v)))
     .map(Number);
   if (!vals.length) return null;
@@ -243,15 +269,46 @@ export function getUnifiedAverageFinalResult(eng) {
 
 export function getUnifiedQuarterFinalResult(eng, quarterKey) {
   const q = String(quarterKey || '').toUpperCase();
-  const block = eng?.quarters?.[q];
-  if (!block?.present) return null;
+  const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
+  if (!block) return null;
   const v = block.finalResult;
-  return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+  if (v != null && Number.isFinite(Number(v))) return Number(v);
+  return null;
 }
 
 export function engineerHasQuarter(eng, quarterKey) {
   const q = String(quarterKey || '').toUpperCase();
-  return Boolean(eng?.quarters?.[q]?.present);
+  const block = normalizeUnifiedQuarters(eng?.quarters || {})[q];
+  if (!block) return false;
+  if (block.present) return true;
+  return block.finalResult != null && Number.isFinite(Number(block.finalResult));
+}
+
+/** Latest available quarter that has a numeric Final Result (prefers Q3 over Q2 when both exist). */
+export function pickLatestQuarterWithFinal(eng) {
+  const keys = listPresentQuarters(eng);
+  for (let i = keys.length - 1; i >= 0; i -= 1) {
+    const q = keys[i];
+    if (getUnifiedQuarterFinalResult(eng, q) != null) return q;
+  }
+  return keys[keys.length - 1] || null;
+}
+
+/** Recompute TCS / evaluation fields from available quarter finals (null when none — never 0). */
+export function recomputeUnifiedDerivedScores(eng) {
+  const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
+  const avg = getUnifiedAverageFinalResult({ ...eng, quarters });
+  const latest = pickLatestQuarterWithFinal({ ...eng, quarters }) || 'Q1';
+  return {
+    ...eng,
+    format: TCS_MX_UNIFIED_FORMAT,
+    quarters,
+    engineerEvaluation: avg,
+    tcsScore: avg,
+    finalResultAvg: avg,
+    quarter: latest,
+    month: QUARTER_END_MONTH[latest] || eng.month || 'March',
+  };
 }
 
 /** Map a calendar month name to Q1–Q4. */
@@ -375,7 +432,10 @@ export function mergeUnifiedMxQuarters(existingQuarters = {}, incomingQuarters =
     merged[q] = incoming;
   }
 
-  return { quarters: merged, conflicts };
+  return {
+    quarters: normalizeUnifiedQuarters(merged),
+    conflicts,
+  };
 }
 
 /**
@@ -709,19 +769,12 @@ export function parseEngineerWideSheetRows(rows, { year = String(new Date().getF
       quarters[q] = buildQuarterBlock(rows, i, q, quarterCols[q], notes);
     }
 
-    const presentQs = Object.keys(quarters).filter((q) => quarters[q].present).sort();
+    const normalizedQuarters = normalizeUnifiedQuarters(quarters);
+    const presentQs = TCS_MX_UNIFIED_QUARTER_KEYS.filter((q) => normalizedQuarters[q]?.present);
     if (!presentQs.length && !notes) continue;
 
-    const avg = (() => {
-      const vals = presentQs
-        .map((q) => quarters[q].finalResult)
-        .filter((v) => v != null && Number.isFinite(v));
-      if (!vals.length) return null;
-      return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(3));
-    })();
-
-    const latestQ = presentQs[presentQs.length - 1] || 'Q1';
-    const eng = {
+    const latestQ = pickLatestQuarterWithFinal({ quarters: normalizedQuarters }) || presentQs[presentQs.length - 1] || 'Q1';
+    let eng = {
       id: '',
       format: TCS_MX_UNIFIED_FORMAT,
       name: username || codeStr,
@@ -735,29 +788,26 @@ export function parseEngineerWideSheetRows(rows, { year = String(new Date().getF
       photoUrl: DEFAULT_ENGINEER_PHOTO_URL,
       notes,
       year: String(year),
-      quarter: latestQ,
-      month: QUARTER_END_MONTH[latestQ] || 'March',
-      quarters,
-      engineerEvaluation: avg,
-      tcsScore: avg != null ? avg : 0,
-      finalResultAvg: avg,
+      quarters: normalizedQuarters,
     };
+    eng = recomputeUnifiedDerivedScores(eng);
 
     // Seed legacy flat fields from latest present quarter for older UI bits.
-    const flat = flattenQuarterForDisplay(quarters[latestQ]);
+    // Keep nulls as null — never coerce missing KPI / TCS values to 0.
+    const flat = flattenQuarterForDisplay(normalizedQuarters[latestQ]);
     if (flat) {
-      eng.ssrScore = flat.ssrScore ?? 0;
-      eng.rrrScore = flat.rrrScore ?? 0;
-      eng.iqcSkipRatio = flat.iqcSkipRatio ?? 0;
-      eng.corePartsScore = flat.corePartsScore ?? 0;
-      eng.q1TrainingScore = flat.q1TrainingScore ?? 0;
-      eng.drnpsScore = flat.drnpsScore ?? 0;
-      eng.examScore = flat.examScore ?? 0;
-      eng.bonus = flat.bonus ?? 0;
-      eng.repairCasesCount = flat.repairCasesCount ?? 0;
-      eng.multiPartsRatio = flat.multiPartsRatio ?? 0;
-      eng.maintenanceModeRatio = flat.maintenanceModeRatio ?? 0;
-      eng.oqcPassRate = flat.oqcPassRate ?? 0;
+      eng.ssrScore = flat.ssrScore;
+      eng.rrrScore = flat.rrrScore;
+      eng.iqcSkipRatio = flat.iqcSkipRatio;
+      eng.corePartsScore = flat.corePartsScore;
+      eng.q1TrainingScore = flat.q1TrainingScore;
+      eng.drnpsScore = flat.drnpsScore;
+      eng.examScore = flat.examScore;
+      eng.bonus = flat.bonus;
+      eng.repairCasesCount = flat.repairCasesCount;
+      eng.multiPartsRatio = flat.multiPartsRatio;
+      eng.maintenanceModeRatio = flat.maintenanceModeRatio;
+      eng.oqcPassRate = flat.oqcPassRate;
     }
 
     records.push(eng);
