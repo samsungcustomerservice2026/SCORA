@@ -1,6 +1,6 @@
 /**
- * TCS MX unified engineer workbook (Engineer_Performance_Unified_Format.xlsx).
- * Primary sheet: Engineer_Wide — one row per engineer, Qn - * column blocks.
+ * TCS MX unified engineer workbook (MX_Engineer_Performance_Unified_3_Sheets.xlsx).
+ * Primary sheet: Engineer_Wide — one row per engineer, Q1–Q4 column blocks.
  */
 import * as XLSX from 'xlsx';
 import { DEFAULT_ENGINEER_PHOTO_URL } from '../constants.js';
@@ -9,7 +9,10 @@ export const TCS_MX_UNIFIED_FORMAT = 'unified_wide';
 export const TCS_MX_UNIFIED_WIDE_SHEET = 'Engineer_Wide';
 export const TCS_MX_UNIFIED_SUMMARY_SHEET = 'Engineer_Summary';
 export const TCS_MX_UNIFIED_KPI_DETAIL_SHEET = 'Engineer_KPI_Detail';
-export const TCS_MX_UNIFIED_TEMPLATE_FILENAME = 'Engineer_Performance_Unified_Format.xlsx';
+export const TCS_MX_UNIFIED_TEMPLATE_FILENAME = 'MX_Engineer_Performance_Unified_3_Sheets.xlsx';
+/** Served from /public for admin “Download template”. */
+export const TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH = `/templates/${TCS_MX_UNIFIED_TEMPLATE_FILENAME}`;
+export const TCS_MX_UNIFIED_QUARTER_KEYS = ['Q1', 'Q2', 'Q3', 'Q4'];
 
 export const QUARTER_END_MONTH = {
   Q1: 'March',
@@ -48,7 +51,7 @@ export const TCS_MX_UNIFIED_Q1_METRIC_HEADERS = [
   'Final Result',
 ];
 
-/** Canonical Q2 metric headers. */
+/** Canonical Q2+ metric headers (Q2 / Q3 / Q4 share the same criteria set). */
 export const TCS_MX_UNIFIED_Q2_METRIC_HEADERS = [
   'LCD/OCTA %',
   'OCTA Points',
@@ -72,6 +75,9 @@ export const TCS_MX_UNIFIED_Q2_METRIC_HEADERS = [
   'Total Points (pre-blend)',
   'Final Result',
 ];
+
+export const TCS_MX_UNIFIED_Q3_METRIC_HEADERS = [...TCS_MX_UNIFIED_Q2_METRIC_HEADERS];
+export const TCS_MX_UNIFIED_Q4_METRIC_HEADERS = [...TCS_MX_UNIFIED_Q2_METRIC_HEADERS];
 
 const MONTH_ORDER = Object.values(QUARTER_END_MONTH);
 
@@ -141,6 +147,16 @@ export function listPresentQuarters(eng) {
   return Object.keys(eng.quarters)
     .filter((q) => eng.quarters[q]?.present)
     .sort();
+}
+
+/** Always show Q1–Q4 tabs in search/dossier, merging any extra keys from the doc. */
+export function listUnifiedQuarterKeys(eng) {
+  const fromDoc = Object.keys(eng?.quarters || {}).filter((q) => /^Q[1-4]$/i.test(q));
+  const merged = new Set([
+    ...TCS_MX_UNIFIED_QUARTER_KEYS,
+    ...fromDoc.map((q) => String(q).toUpperCase()),
+  ]);
+  return [...merged].sort();
 }
 
 /** Average of non-null Final Results across present quarters. */
@@ -244,7 +260,7 @@ export function getUnifiedQuarterKpiCards(quarterKey, flat) {
     ];
   }
 
-  // Q2+ — % / raw criteria only (hide points + pre-blend + Final Result tile)
+  // Q2 / Q3 / Q4 — % / raw criteria only (hide points + pre-blend + Final Result tile)
   return [
     { label: 'LCD/OCTA %', value: pct(m.lcdocta ?? m.lcdoctapercent), type: 'pct' },
     { label: 'PBA %', value: pct(m.pba ?? m.pbapercent), type: 'pct' },
@@ -469,7 +485,7 @@ export function parseUnifiedEngineerWorkbook(workbook, options = {}) {
   return { ...parsed, sheetName };
 }
 
-/** Build downloadable unified template (3 sheets). */
+/** Build downloadable unified template (3 sheets, Q1–Q4). Fallback if static file missing. */
 export function buildUnifiedEngineerTemplateWorkbook() {
   const wb = XLSX.utils.book_new();
 
@@ -477,6 +493,8 @@ export function buildUnifiedEngineerTemplateWorkbook() {
     ...TCS_MX_UNIFIED_WIDE_GENERAL_HEADERS,
     ...TCS_MX_UNIFIED_Q1_METRIC_HEADERS.map((h) => `Q1 - ${h}`),
     ...TCS_MX_UNIFIED_Q2_METRIC_HEADERS.map((h) => `Q2 - ${h}`),
+    ...TCS_MX_UNIFIED_Q3_METRIC_HEADERS.map((h) => `Q3 - ${h}`),
+    ...TCS_MX_UNIFIED_Q4_METRIC_HEADERS.map((h) => `Q4 - ${h}`),
     'Notes',
   ];
   const wideWs = XLSX.utils.aoa_to_sheet([wideHeaders]);
@@ -490,6 +508,8 @@ export function buildUnifiedEngineerTemplateWorkbook() {
     'Product',
     'Q1 Final Result',
     'Q2 Final Result',
+    'Q3 Final Result',
+    'Q4 Final Result',
     'Notes',
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([summaryHeaders]), TCS_MX_UNIFIED_SUMMARY_SHEET);
@@ -511,4 +531,20 @@ export function buildUnifiedEngineerTemplateWorkbook() {
 export function downloadUnifiedEngineerTemplate() {
   const wb = buildUnifiedEngineerTemplateWorkbook();
   return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+}
+
+/**
+ * Prefer the checked-in MX_Engineer_Performance_Unified_3_Sheets.xlsx from /public/templates.
+ * Falls back to a generated empty Q1–Q4 workbook if fetch fails.
+ */
+export async function fetchUnifiedEngineerTemplateBuffer() {
+  if (typeof fetch === 'function') {
+    try {
+      const res = await fetch(TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH, { cache: 'no-store' });
+      if (res.ok) return new Uint8Array(await res.arrayBuffer());
+    } catch {
+      /* fall through */
+    }
+  }
+  return new Uint8Array(downloadUnifiedEngineerTemplate());
 }
