@@ -5,6 +5,21 @@ import PwaBoot from "../components/pwa/PwaBoot";
 import { GOGO_BOOT_ERROR_GUARD } from "../lib/gogoBootErrorGuard";
 import "./globals.css";
 
+/** Force LTR + preferred lang before paint so Arabic OS/browser cannot flip the shell. */
+const SCORA_LANG_BOOT = `
+(function(){
+  try {
+    var lang = 'en';
+    try {
+      var stored = localStorage.getItem('scora_lang');
+      if (stored === 'ar') lang = 'ar';
+    } catch (_) {}
+    document.documentElement.lang = lang;
+    document.documentElement.dir = 'ltr';
+  } catch (_) {}
+})();
+`;
+
 /** Capture beforeinstallprompt before React mounts — otherwise the event is lost. */
 const PWA_EARLY_INSTALL_CAPTURE = `
 (function(){
@@ -91,12 +106,15 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" dir="ltr" suppressHydrationWarning>
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-title" content="SCORA" />
         <meta name="theme-color" content="#2563eb" />
+        <script
+          dangerouslySetInnerHTML={{ __html: SCORA_LANG_BOOT }}
+        />
         <script
           dangerouslySetInnerHTML={{ __html: PWA_EARLY_INSTALL_CAPTURE }}
         />
@@ -106,6 +124,7 @@ export default function RootLayout({ children }) {
         />
       </head>
       <body
+        dir="ltr"
         className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-dvh min-w-0 overflow-x-clip relative bg-black`}
         suppressHydrationWarning
       >

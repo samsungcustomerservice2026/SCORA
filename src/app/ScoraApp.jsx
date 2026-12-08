@@ -65,8 +65,13 @@ import SamsungProductKbPanel from '../components/admin/SamsungProductKbPanel';
 import TechnicalConsultantsPanel from '../components/admin/TechnicalConsultantsPanel';
 import GoGoQaPanel from '../components/admin/GoGoQaPanel';
 import EmployeeAuthModal from '../components/employee/EmployeeAuthModal';
+import LinkEngineerCodeModal from '../components/employee/LinkEngineerCodeModal';
 import EmployeeDashboard from '../components/employee/EmployeeDashboard';
 import ConsultantViewer from '../components/employee/ConsultantViewer';
+import SignInGatewayModal from '../components/auth/SignInGatewayModal';
+import LanguageToggle from '../components/i18n/LanguageToggle';
+import { LanguageProvider, useLanguage } from '../lib/i18n/LanguageContext';
+import { employeeNeedsCodeLink } from '../services/employeeAuthService';
 import AddToHomeScreenSheet from '../components/pwa/AddToHomeScreenSheet';
 import NotifyAlertsBanner from '../components/pwa/NotifyAlertsBanner';
 import PublicLinkQr from '../components/admin/PublicLinkQr';
@@ -1531,6 +1536,7 @@ const Header = ({
   onEmployeeSignOut,
   brandReplayKey = 'HOME',
 }) => {
+  const { t } = useLanguage();
   const showLogo = appMode !== null && !isAdminPortal;
   const isTcs = appMode?.startsWith('TCS');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -1540,7 +1546,7 @@ const Header = ({
     if (appMode?.startsWith('PQA')) return './pqa_logo.png';
     return './fawzy-logo.png';
   }, [appMode]);
-  const slogan = 'Earn Your Tier • Own Your Title';
+  const slogan = t('header.slogan');
 
   function canHover() {
     if (typeof window === 'undefined') return false;
@@ -1635,7 +1641,7 @@ const Header = ({
                       }}
                       className="w-full text-left px-4 py-3.5 text-[10px] font-black uppercase tracking-widest text-zinc-200 hover:bg-cyan-600/20 hover:text-white border-b border-white/5 touch-manipulation"
                     >
-                      View profile
+                      {t('header.myKnowledge')}
                     </button>
                     <button
                       type="button"
@@ -1648,7 +1654,7 @@ const Header = ({
                       }}
                       className="w-full text-left px-4 py-3.5 text-[10px] font-black uppercase tracking-widest text-red-300 hover:bg-red-500/15 hover:text-red-200 touch-manipulation"
                     >
-                      Sign out
+                      {t('header.signOut')}
                     </button>
                   </div>
                 )}
@@ -1659,7 +1665,7 @@ const Header = ({
                 onClick={onEmployeeSignIn}
                 className="px-3 sm:px-4 py-2.5 rounded-xl bg-zinc-900 border border-white/15 text-zinc-200 text-[9px] sm:text-[10px] font-black uppercase tracking-widest hover:border-cyan-500/50 hover:text-white transition-colors touch-manipulation"
               >
-                Sign in
+                {t('header.signIn')}
               </button>
             )
           )}
@@ -1738,6 +1744,7 @@ const MetricBar = ({ label, value, max = 100, suffix = "", target = null, color 
 
 const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) => {
   const { message, modal, notification } = App.useApp();
+  const { t } = useLanguage();
   const adminEntryAtBoot = (() => {
     if (typeof window === 'undefined') return false;
     const host = window.location.hostname.toLowerCase();
@@ -1840,9 +1847,11 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       if (prev !== 'ENGINEER_PROFILE') {
         setShowRankReveal(false);
       }
+      // Keep portal/appMode — swipe-back from Gateway returns to the prior screen as-is.
     } else {
       setShowRankReveal(false);
-      setView('APP_SELECTION');
+      // Cold entry on Gateway: nowhere to go — stay.
+      setView((current) => (current === 'APP_SELECTION' ? current : 'APP_SELECTION'));
     }
   }, []);
   useEffect(() => {
@@ -2912,11 +2921,23 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
   const {
     profile: employeeProfile,
     isLoggedIn: employeeLoggedIn,
+    refreshProfile: refreshEmployeeProfile,
     logout: employeeLogout,
   } = useEmployeeAuth();
   const [showEmployeeAuth, setShowEmployeeAuth] = useState(false);
+  const [showSignInGateway, setShowSignInGateway] = useState(false);
+  const [adminLoginFromPortal, setAdminLoginFromPortal] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('from') === 'portal';
+    } catch {
+      return false;
+    }
+  });
   const [activeConsultantId, setActiveConsultantId] = useState(null);
   const [gogoTipCompleteNonce, setGogoTipCompleteNonce] = useState(0);
+  const showLinkEngineerCode =
+    employeeLoggedIn && employeeNeedsCodeLink(employeeProfile);
 
   const dismissSurveyShortcut = React.useCallback(() => {
     try {
@@ -6487,6 +6508,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
     !!showPhotoAuth ||
     !!portalLaunchBusy ||
     !!showEmployeeAuth ||
+    !!showSignInGateway ||
+    !!showLinkEngineerCode ||
     view === 'SAMSUNG_ACADEMY_SURVEY' ||
     view === 'FEEDBACK';
 
@@ -6508,7 +6531,11 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             setView('APP_SELECTION');
             return;
           }
-          setView('HOME');
+          // Portal home — never wipe to System Gateway
+          if (appMode) {
+            if (view !== 'HOME') navigateTo('HOME');
+            else setView('HOME');
+          }
         }}
         onLogoClick={() => {
           if (isAdminPortal) {
@@ -6524,17 +6551,19 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             setView('APP_SELECTION');
             return;
           }
-          viewStackRef.current = ['APP_SELECTION'];
-          setAppMode(null);
-          setPortalRealm(null);
-          setView('APP_SELECTION');
+          // Samsung / SCORA logo → normal portal Home (keep mode). Preserve stack for swipe-back.
+          if (appMode) {
+            if (view !== 'HOME') navigateTo('HOME');
+            else setView('HOME');
+          }
+          // Already on gateway with no portal selected — stay put
         }}
         appMode={appMode}
         isAdminPortal={isAdminPortal}
         brandReplayKey={view}
         employeeLoggedIn={employeeLoggedIn}
         employeeLabel={employeeProfile?.gspnId || employeeProfile?.email || 'Profile'}
-        onEmployeeSignIn={() => setShowEmployeeAuth(true)}
+        onEmployeeSignIn={() => setShowSignInGateway(true)}
         onEmployeeDashboard={() => navigateTo('EMPLOYEE_DASHBOARD')}
         onEmployeeSignOut={async () => {
           await employeeLogout();
@@ -6602,7 +6631,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   onClick={() => setShowEmployeeAuth(true)}
                   className="px-5 py-3 rounded-xl bg-blue-600 text-white text-[11px] font-black uppercase tracking-widest"
                 >
-                  Employee sign in
+                  {t('auth.employeeSignIn')}
                 </button>
               </div>
             )
@@ -6626,7 +6655,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   onClick={() => setShowEmployeeAuth(true)}
                   className="px-5 py-3 rounded-xl bg-blue-600 text-white text-[11px] font-black uppercase tracking-widest"
                 >
-                  Employee sign in
+                  {t('auth.employeeSignIn')}
                 </button>
               </div>
             )
@@ -6640,12 +6669,12 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-yellow-500"></span>
                   </span>
-                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-yellow-400">System Gateway</p>
+                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-yellow-400">{t('gateway.badge')}</p>
                 </div>
                 <h2 className="text-4xl md:text-6xl font-black tracking-tighter text-white uppercase italic">
-                  Select <span className="text-blue-600">Portal</span>
+                  {t('gateway.titleSelect')} <span className="text-blue-600">{t('gateway.titlePortal')}</span>
                 </h2>
-                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">Choose your destination environment to proceed with operations.</p>
+                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">{t('gateway.subtitle')}</p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-6 lg:gap-10 w-full max-w-6xl px-4">
@@ -6666,8 +6695,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/fawzy-logo.png" alt="TCS" className="w-full h-full object-contain scale-[1.06]" />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-blue-400 transition-colors">TCS Portal</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">( Engineers )</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-blue-400 transition-colors">{t('gateway.tcsTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.tcsSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6688,8 +6717,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/pqa_logo.png" alt="PQA" className="w-full h-full object-contain rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem]" />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-yellow-400 transition-colors">PQA Portal</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">( Service Center )</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-yellow-400 transition-colors">{t('gateway.pqaTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.pqaSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6713,8 +6742,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-orange-400 transition-colors">SCORA Challenge</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">( Enter game code )</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-orange-400 transition-colors">{t('gateway.challengeTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.challengeSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6729,7 +6758,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 onClick={() => navigateTo('APP_SELECTION')}
                 className="lg:self-start lg:ml-8 xl:ml-24 flex items-center gap-3 text-[10px] font-black text-zinc-500 uppercase tracking-widest hover:text-white transition-all bg-white/5 px-8 py-4 rounded-full border border-white/10 mb-8 lg:mb-0"
               >
-                <ChevronLeft className="w-4 h-4" /> Back to Gateway
+                <ChevronLeft className="w-4 h-4" /> {t('tcs.backGateway')}
               </button>
               <div className="text-center space-y-4">
                 <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full mb-4">
@@ -6737,12 +6766,12 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
                   </span>
-                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-blue-400">TCS Environment</p>
+                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-blue-400">{t('tcs.badge')}</p>
                 </div>
                 <h2 className="text-4xl md:text-6xl font-black tracking-tighter text-white uppercase italic">
-                  Select <span className="text-blue-500">Division</span>
+                  {t('tcs.titleSelect')} <span className="text-blue-500">{t('tcs.titleDivision')}</span>
                 </h2>
-                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">Choose your TCS division (Mobile Experience, Digital Appliances, AV).</p>
+                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">{t('tcs.subtitle')}</p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-8 w-full max-w-6xl px-4" data-gogo-target="tcs">
@@ -6761,8 +6790,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/mx_logo.png" alt="MX" className="w-full h-full object-cover" />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
-                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">MX Division</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">Mobile Experience</p>
+                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">{t('tcs.mxTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('tcs.mxSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6782,8 +6811,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/ce_logo.png" alt="DA" className="w-full h-full object-cover" />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
-                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-amber-400 transition-colors">DA Division</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">Digital Appliances</p>
+                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-amber-400 transition-colors">{t('tcs.daTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('tcs.daSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6803,8 +6832,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/av_division.png" alt="AV division" className="h-full w-full object-contain object-center bg-[#3d3d3d]" />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
-                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-cyan-400 transition-colors">AV Division</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">Audio · Visual</p>
+                    <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-cyan-400 transition-colors">{t('tcs.avTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('tcs.avSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6819,7 +6848,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 onClick={() => navigateTo('APP_SELECTION')}
                 className="lg:self-start lg:ml-8 xl:ml-24 flex items-center gap-3 text-[10px] font-black text-zinc-500 uppercase tracking-widest hover:text-white transition-all bg-white/5 px-8 py-4 rounded-full border border-white/10 mb-8 lg:mb-0"
               >
-                <ChevronLeft className="w-4 h-4" /> Back to Gateway
+                <ChevronLeft className="w-4 h-4" /> {t('pqa.backGateway')}
               </button>
               <div className="text-center space-y-4">
                 <div className="inline-flex items-center gap-2 px-3 py-1 bg-yellow-500/10 border border-yellow-500/20 rounded-full mb-4">
@@ -6827,12 +6856,12 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-yellow-500"></span>
                   </span>
-                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-yellow-400">PQA Environment</p>
+                  <p className="text-[10px] font-black uppercase tracking-[0.3em] text-yellow-400">{t('pqa.badge')}</p>
                 </div>
                 <h2 className="text-4xl md:text-6xl font-black tracking-tighter text-white uppercase italic">
-                  Select <span className="text-yellow-500">Division</span>
+                  {t('pqa.titleSelect')} <span className="text-yellow-500">{t('pqa.titleDivision')}</span>
                 </h2>
-                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">Choose your division cluster.</p>
+                <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">{t('pqa.subtitle')}</p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-10 w-full max-w-5xl px-4" data-gogo-target="pqa">
@@ -6851,8 +6880,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/mx_logo.png" alt="MX" className="w-full h-full object-cover" />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">MX Division</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">Mobile Experience</p>
+                    <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">{t('pqa.mxTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('pqa.mxSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -6872,8 +6901,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <img src="/ce_logo.png" alt="CE" className="w-full h-full object-cover" />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-emerald-400 transition-colors">CE Division</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">Consumer Electronics</p>
+                    <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-emerald-400 transition-colors">{t('pqa.ceTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('pqa.ceSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
@@ -7286,11 +7315,20 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             <div className="max-w-md mx-auto pt-24 space-y-12 animate-in fade-in zoom-in-95 duration-700">
               <div className="text-left space-y-4">
                 <div className="flex items-center gap-4">
-                  <div className="h-[2px] w-12 bg-white" />
-                  <span className="text-[10px] font-black uppercase tracking-[0.5em] text-zinc-500">Secure Gateway</span>
+                  <div className="h-[2px] w-12 bg-amber-400" />
+                  <span className="text-[10px] font-black uppercase tracking-[0.5em] text-amber-400">Admin Portal</span>
                 </div>
-                <h2 className="text-6xl font-black tracking-tighter text-white uppercase italic leading-none">TERMINAL<br />LOGIN</h2>
-                <p className="text-zinc-600 text-sm font-medium">Authentication required for management node access.</p>
+                <h2 className="text-6xl font-black tracking-tighter text-white uppercase italic leading-none">ADMIN<br />LOGIN</h2>
+                <p className="text-zinc-500 text-sm font-medium">
+                  Admin credentials only — not the staff GSPN Sign in used on the main portal.
+                </p>
+                {adminLoginFromPortal && (
+                  <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+                    <p className="text-[11px] text-amber-200/90 font-medium leading-relaxed">
+                      You opened Admin Portal from the main portal Sign in menu. Enter your admin Access ID and password here.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <form
@@ -7340,10 +7378,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 </button>
                 <button
                   type="button"
-                  onClick={() => setView('HOME')}
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      window.location.assign('/');
+                      return;
+                    }
+                    setView('HOME');
+                  }}
                   className="w-full text-zinc-600 text-[10px] font-black uppercase tracking-[0.4em] hover:text-white transition-colors py-4"
                 >
-                  Abort Connection
+                  {adminLoginFromPortal ? 'Back to main portal' : 'Abort Connection'}
                 </button>
                 <div className="flex justify-center">
                   <button
@@ -11225,6 +11269,26 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
         />
       )}
 
+      <SignInGatewayModal
+        open={showSignInGateway}
+        onClose={() => setShowSignInGateway(false)}
+        onChooseStaff={() => {
+          setShowSignInGateway(false);
+          setShowEmployeeAuth(true);
+        }}
+        onChooseAdmin={() => {
+          setShowSignInGateway(false);
+          if (typeof window !== 'undefined') {
+            window.location.assign('/admin?from=portal');
+            return;
+          }
+          setAdminLoginFromPortal(true);
+          setIsAdminPortal(true);
+          setView('ADMIN_LOGIN');
+          viewStackRef.current = ['ADMIN_LOGIN'];
+        }}
+      />
+
       <EmployeeAuthModal
         open={showEmployeeAuth}
         onClose={() => setShowEmployeeAuth(false)}
@@ -11235,6 +11299,14 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
           } catch { /* ignore */ }
           setShowEmployeeAuth(false);
           navigateTo('EMPLOYEE_DASHBOARD');
+        }}
+      />
+
+      <LinkEngineerCodeModal
+        open={showLinkEngineerCode}
+        profile={employeeProfile}
+        onLinked={async () => {
+          await refreshEmployeeProfile?.();
         }}
       />
 
@@ -11394,6 +11466,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
 
       {/* Admin bottom tabs intentionally hidden */}
 
+      {!isAdminPortal && <LanguageToggle />}
+
       {!isAdminPortal && !gogoOpen && view !== 'APP_SELECTION' && view !== 'PQA_DIVISION_SELECTION' && view !== 'TCS_DIVISION_SELECTION' && (
       <nav className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[min(92vw,22rem)] bg-zinc-900/95 backdrop-blur-3xl border border-white/10 rounded-[2.5rem] py-2.5 px-3 shadow-[0_30px_60px_rgba(0,0,0,0.8)] z-40">
         <div className="relative">
@@ -11410,7 +11484,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
               className={`cursor-pointer w-full rounded-2xl py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all duration-300 ${view === 'HOME' ? 'text-white -translate-y-0.5' : 'text-zinc-600 hover:text-zinc-400'}`}
             >
               <BarChart3 className={`w-5 h-5 transition-all duration-300 ${view === 'HOME' ? 'text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)] scale-110' : ''}`} />
-              <span className="text-[8px] font-black uppercase tracking-tight">Dashboard</span>
+              <span className="text-[8px] font-black uppercase tracking-tight">{t('nav.dashboard')}</span>
             </button>
             <button
               onClick={() => { setProfileOpenedByExactCode(false); navigateTo('ENGINEER_LOOKUP'); }}
@@ -11418,7 +11492,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
               className={`cursor-pointer w-full rounded-2xl py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all duration-300 ${['ENGINEER_LOOKUP', 'ENGINEER_PROFILE', 'ENGINEER_HISTORY'].includes(view) ? 'text-white -translate-y-0.5' : 'text-zinc-600 hover:text-zinc-400'}`}
             >
               <Search className={`w-5 h-5 transition-all duration-300 ${['ENGINEER_LOOKUP', 'ENGINEER_PROFILE', 'ENGINEER_HISTORY'].includes(view) ? 'text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)] scale-110' : ''}`} />
-              <span className="text-[8px] font-black uppercase tracking-tight">Search</span>
+              <span className="text-[8px] font-black uppercase tracking-tight">{t('nav.search')}</span>
             </button>
           </div>
         </div>
@@ -11440,7 +11514,9 @@ const Page = ({ initialView = null, initialAdminPortal = false } = {}) => {
       }}
     >
       <App>
-        <PageContent initialView={initialView} initialAdminPortal={initialAdminPortal} />
+        <LanguageProvider>
+          <PageContent initialView={initialView} initialAdminPortal={initialAdminPortal} />
+        </LanguageProvider>
       </App>
     </ConfigProvider>
   );

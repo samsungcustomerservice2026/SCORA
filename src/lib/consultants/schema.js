@@ -6,6 +6,7 @@ import {
   DEFAULT_QUESTION_TIME_LIMIT_SEC,
   EMPLOYEE_STATUS,
   EMPLOYEE_PRODUCT_LINE,
+  EMPLOYEE_STAFF_ROLE,
   PROGRESS_RESULT,
   TIP_QUESTION_TYPE,
 } from './constants';
@@ -276,11 +277,14 @@ export function createEmptyEmployeeProfile({
   phone = '',
   displayName = '',
   productLine = EMPLOYEE_PRODUCT_LINE.MX,
+  staffRole = '',
+  engineerCode = '',
 } = {}) {
   const now = new Date().toISOString();
   const line = Object.values(EMPLOYEE_PRODUCT_LINE).includes(productLine)
     ? productLine
     : EMPLOYEE_PRODUCT_LINE.MX;
+  const role = Object.values(EMPLOYEE_STAFF_ROLE).includes(staffRole) ? staffRole : '';
   return {
     uid,
     email: String(email || '').trim().toLowerCase(),
@@ -288,6 +292,8 @@ export function createEmptyEmployeeProfile({
     phone: String(phone || '').trim(),
     displayName: String(displayName || '').trim(),
     productLine: line,
+    staffRole: role,
+    engineerCode: String(engineerCode || '').trim().toUpperCase().replace(/\s+/g, ''),
     status: EMPLOYEE_STATUS.ACTIVE,
     createdAt: now,
     updatedAt: now,
