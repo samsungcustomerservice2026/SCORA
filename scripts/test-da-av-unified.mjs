@@ -16,6 +16,9 @@ import {
   pickLatestDaAvQuarter,
   listDaAvPresentQuarters,
   mapDaAvProductGroup,
+  resolveDaAvDisplayName,
+  preferDaAvPersonName,
+  isDaAvHumanName,
   TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME,
   TCS_DA_AV_MASTER_HEADERS,
   TCS_DA_AV_TEMPLATE_SHEET,
@@ -80,6 +83,21 @@ const query = sample.code;
 const hit = records.find((r) => String(r.code) === String(query));
 assert(hit && isDaAvUnifiedRecord(hit) && hit.quarters?.Q3?.present, 'code search returns Q3-capable record');
 
+// Names: blank Excel Engineer Name must still resolve to a person label when directory/SBA exists
+const namedSample = records.find((r) => r.code === '7886002522') || sample;
+const display = resolveDaAvDisplayName(namedSample);
+assert(isDaAvHumanName(display, namedSample.code), `expected human name for ${namedSample.code}, got ${display}`);
+assert(display !== String(namedSample.code), 'display name must not equal engineer code when known');
+
+// Merge preserve: blank incoming must not wipe existing human name
+const preserved = preferDaAvPersonName(
+  { code: '7886002522', name: 'Shady Moustafa', sbaId: 'GSPN.shady_moustafa20' },
+  { code: '7886002522', name: '7886002522' },
+);
+assert(preserved === 'Shady Moustafa', `preserve name, got ${preserved}`);
+
+const withNames = records.filter((r) => isDaAvHumanName(resolveDaAvDisplayName(r), r.code)).length;
+
 console.log(JSON.stringify({
   ok: true,
   file: filePath,
@@ -88,6 +106,7 @@ console.log(JSON.stringify({
   quartersFound,
   sample: {
     code: sample.code,
+    name: resolveDaAvDisplayName(sample),
     product: sample.product,
     latest: pickLatestDaAvQuarter(sample),
     q2Final: getDaAvQuarterFinal(sample, 'Q2'),
@@ -95,6 +114,7 @@ console.log(JSON.stringify({
     avg: getDaAvAverageFinal(sample),
     q3MetricCount: q3Cards.filter((c) => c.value != null).length,
   },
+  namedDisplayCount: withNames,
   daCount: daOnly.records.length,
   avCount: avOnly.records.length,
 }, null, 2));

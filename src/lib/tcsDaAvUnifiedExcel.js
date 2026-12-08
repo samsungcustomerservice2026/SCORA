@@ -5,6 +5,7 @@
  */
 import * as XLSX from 'xlsx';
 import { DEFAULT_ENGINEER_PHOTO_URL } from '../constants.js';
+import { TCS_DA_AV_NAME_DIRECTORY } from './tcsDaAvNameDirectory.js';
 
 export const TCS_DA_AV_UNIFIED_FORMAT = 'da_av_quarterly_wide';
 export const TCS_DA_AV_ENGINEERS_SHEET = 'Engineers';
@@ -16,7 +17,7 @@ export const TCS_DA_AV_TEMPLATE_SHEET = 'Master Results';
 export const TCS_DA_AV_LEGACY_TEMPLATE_SHEET = 'DA AV KPIs';
 export const TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME = 'DA_AV_Q1_Q2_Q3_Unified_Review.xlsx';
 export const TCS_DA_AV_UNIFIED_TEMPLATE_PUBLIC_PATH = `/templates/${TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME}`;
-export const TCS_DA_AV_UNIFIED_TEMPLATE_VERSION = 'q1-q3-2026-master';
+export const TCS_DA_AV_UNIFIED_TEMPLATE_VERSION = 'q1-q3-2026-master-names';
 
 export const TCS_DA_AV_ENGINEERS_HEADERS = [
   'Engineer Code',
@@ -256,6 +257,55 @@ export function normalizeEngineerCode(value) {
   if (!s) return '';
   if (/^\d+(\.0+)?$/.test(s)) return String(parseInt(s, 10));
   return s.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || s;
+}
+
+/** True when a value looks like a real person name (not a numeric code / GSPN id). */
+export function isDaAvHumanName(value, code = '') {
+  const n = String(value || '').trim();
+  const codeKey = normalizeEngineerCode(code);
+  if (!n) return false;
+  if (codeKey && normalizeEngineerCode(n) === codeKey) return false;
+  if (/^\d+$/.test(n)) return false;
+  if (/^gspn\./i.test(n)) return false;
+  if (/^n\/?a$/i.test(n) || n === '—' || n === '-') return false;
+  return /[A-Za-z\u0600-\u06FF]{2,}/.test(n);
+}
+
+export function cleanDaAvSbaDisplayName(sbaId) {
+  const s = String(sbaId || '').trim();
+  if (!s) return '';
+  const cleaned = s.replace(/^GSPN\./i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned || /^\d+$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+export function lookupDaAvDirectoryIdentity(code) {
+  const key = normalizeEngineerCode(code);
+  if (!key) return null;
+  const hit = TCS_DA_AV_NAME_DIRECTORY[key];
+  if (!hit) return null;
+  return {
+    name: String(hit.name || '').trim(),
+    sbaId: String(hit.sbaId || '').trim(),
+  };
+}
+
+/**
+ * Prefer a human Engineer Name over blank/code placeholders.
+ * Used on Excel parse and Firestore merge so re-uploads with blank Name columns
+ * do not wipe previously stored names.
+ */
+export function preferDaAvPersonName(...candidates) {
+  for (const c of candidates) {
+    if (c && typeof c === 'object' && ('name' in c || 'code' in c || 'sbaId' in c)) {
+      const resolved = resolveDaAvDisplayName(c);
+      if (isDaAvHumanName(resolved, c.code || c.engineerCode)) return resolved;
+      continue;
+    }
+    const n = String(c || '').trim();
+    if (isDaAvHumanName(n)) return n;
+  }
+  return '';
 }
 
 /** Map Product Group from source sheets → app Product (DA / AV). */
@@ -522,15 +572,29 @@ export function parseDaAvUnifiedWorkbook(workbook, options = {}) {
 
     const staticRow = staticByCode.get(code) || {};
     const rawNameCell = String(cell(qRows, i, col(cmap, 'Engineer Name')) || '').trim();
-    const rawSbaCell = String(cell(qRows, i, col(cmap, 'SBA ID')) || '').trim() || staticRow.sbaId || '';
+    const directory = lookupDaAvDirectoryIdentity(code);
+    const rawSbaCell =
+      String(cell(qRows, i, col(cmap, 'SBA ID')) || '').trim() ||
+      staticRow.sbaId ||
+      directory?.sbaId ||
+      '';
     let sbaId = rawSbaCell;
-    let name = rawNameCell || staticRow.name || '';
+    let name = rawNameCell || staticRow.name || directory?.name || '';
     if (/^gspn\./i.test(name)) {
       if (!sbaId) sbaId = name;
-      name = name.replace(/^GSPN\./i, '').replace(/[._]/g, ' ').trim();
+      name = cleanDaAvSbaDisplayName(name);
     }
-    if (!name || name === code || /^\d+$/.test(name)) {
-      name = resolveDaAvDisplayName({ name, code, sbaId }) || code;
+    // Never persist the numeric code as Engineer Name — ladder/search should show a person name.
+    if (!isDaAvHumanName(name, code)) {
+      name =
+        preferDaAvPersonName(
+          directory?.name,
+          staticRow.name,
+          { code, sbaId, name: rawNameCell },
+        ) || '';
+    }
+    if (!name && sbaId) {
+      name = cleanDaAvSbaDisplayName(sbaId);
     }
     const partner =
       String(cell(qRows, i, col(cmap, 'Partner')) || '').trim() || staticRow.partnerName || '';
@@ -700,21 +764,23 @@ export function isDaAvUnifiedRecord(eng) {
 export function resolveDaAvDisplayName(eng) {
   const code = String(eng?.code || eng?.engineerCode || '').trim();
   const rawName = String(eng?.name || '').trim();
-  if (
-    rawName &&
-    rawName !== code &&
-    !/^\d+$/.test(rawName) &&
-    !/^gspn\./i.test(rawName) &&
-    normalizeHeader(rawName) !== 'engineername'
-  ) {
+  if (isDaAvHumanName(rawName, code) && normalizeHeader(rawName) !== 'engineername') {
     return rawName;
   }
-  const sba = String(eng?.sbaId || '').trim();
-  if (sba) {
-    const cleaned = sba.replace(/^GSPN\./i, '').replace(/[._]/g, ' ').trim();
-    if (cleaned) return cleaned;
+  if (/^gspn\./i.test(rawName)) {
+    const fromNameSba = cleanDaAvSbaDisplayName(rawName);
+    if (fromNameSba) return fromNameSba;
   }
-  if (rawName && !/^\d+$/.test(rawName)) return rawName;
+  const sba = String(eng?.sbaId || '').trim();
+  const fromSba = cleanDaAvSbaDisplayName(sba);
+  if (fromSba) return fromSba;
+  const directory = lookupDaAvDirectoryIdentity(code);
+  if (directory?.name && isDaAvHumanName(directory.name, code)) return directory.name;
+  if (directory?.sbaId) {
+    const fromDirSba = cleanDaAvSbaDisplayName(directory.sbaId);
+    if (fromDirSba) return fromDirSba;
+  }
+  if (rawName && !/^\d+$/.test(rawName) && normalizeHeader(rawName) !== 'engineername') return rawName;
   return code || '—';
 }
 
