@@ -211,7 +211,16 @@ function parseQuarterPrefix(header) {
 }
 
 export function isUnifiedEngineerRecord(eng) {
-  return eng?.format === TCS_MX_UNIFIED_FORMAT || (eng?.quarters && typeof eng.quarters === 'object');
+  if (!eng) return false;
+  // DA/AV also uses quarters{} — never treat those docs as MX Engineer_Wide.
+  if (eng.format === 'da_av_quarterly_wide') return false;
+  if (eng.format === TCS_MX_UNIFIED_FORMAT) return true;
+  if (eng.format && eng.format !== TCS_MX_UNIFIED_FORMAT) return false;
+  const q1m = eng?.quarters?.Q1?.metrics;
+  if (q1m && ('chatbot' in q1m || 'linkageRatio' in q1m || 'accCoreParts' in q1m)) return false;
+  const q2m = eng?.quarters?.Q2?.metrics;
+  if (q2m && ('rnps' in q2m || 'stCon' in q2m || 'repairVolume' in q2m || 'totalPoints' in q2m)) return false;
+  return Boolean(eng?.quarters && typeof eng.quarters === 'object');
 }
 
 export function emptyUnifiedQuarterBlock(notes = '') {

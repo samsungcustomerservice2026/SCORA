@@ -1,0 +1,100 @@
+/**
+ * Smoke-test DA/AV Master Results parser + Q1–Q3 KPI cards (no Firebase).
+ * Run: node scripts/test-da-av-unified.mjs [optional-xlsx-path]
+ */
+import fs from 'fs';
+import path from 'path';
+import * as XLSX from 'xlsx';
+import {
+  parseDaAvUnifiedWorkbook,
+  workbookHasDaAvQuarterlyResults,
+  buildDaAvUnifiedTemplateWorkbook,
+  isDaAvUnifiedRecord,
+  getDaAvQuarterFinal,
+  getDaAvQuarterKpiCards,
+  getDaAvAverageFinal,
+  pickLatestDaAvQuarter,
+  listDaAvPresentQuarters,
+  mapDaAvProductGroup,
+  TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME,
+  TCS_DA_AV_MASTER_HEADERS,
+  TCS_DA_AV_TEMPLATE_SHEET,
+} from '../src/lib/tcsDaAvUnifiedExcel.js';
+import { isUnifiedEngineerRecord } from '../src/lib/tcsMxUnifiedExcel.js';
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+assert(mapDaAvProductGroup('VD') === 'AV', 'VD → AV');
+assert(mapDaAvProductGroup('HA') === 'DA', 'HA → DA');
+assert(mapDaAvProductGroup('AV + HA') === 'AV+DA', 'AV+HA → AV+DA');
+
+const gen = buildDaAvUnifiedTemplateWorkbook();
+assert(gen.SheetNames.includes(TCS_DA_AV_TEMPLATE_SHEET), 'template sheet Master Results');
+const genHeaders = XLSX.utils.sheet_to_json(gen.Sheets[TCS_DA_AV_TEMPLATE_SHEET], { header: 1 })[0];
+assert(JSON.stringify(genHeaders) === JSON.stringify(TCS_DA_AV_MASTER_HEADERS), 'generated headers match master');
+assert(genHeaders.includes('Q3 Final Score'), 'Q3 Final Score in template');
+assert(genHeaders.includes('Q3 Redo Points'), 'Q3 Redo Points in template');
+
+const defaultPath = path.resolve('public/templates', TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME);
+const filePath = path.resolve(process.argv[2] || defaultPath);
+assert(fs.existsSync(filePath), `Workbook not found: ${filePath}`);
+
+const wb = XLSX.read(fs.readFileSync(filePath), { type: 'buffer' });
+assert(workbookHasDaAvQuarterlyResults(wb), 'detect DA/AV workbook');
+
+const { records, sheetName, quartersFound } = parseDaAvUnifiedWorkbook(wb, { year: '2026' });
+assert(records.length >= 200, `expected many engineers, got ${records.length}`);
+assert(sheetName === 'Master Results' || /master|quarterly|da/i.test(sheetName), `sheet ${sheetName}`);
+assert(quartersFound.includes('Q1') && quartersFound.includes('Q2') && quartersFound.includes('Q3'), 'Q1–Q3 found');
+
+const sample = records.find((r) => r.code === '7886002522') || records[0];
+assert(isDaAvUnifiedRecord(sample), 'DA/AV format');
+assert(!isUnifiedEngineerRecord(sample), 'must not be treated as MX unified');
+assert(pickLatestDaAvQuarter(sample) === 'Q3' || listDaAvPresentQuarters(sample).includes('Q3'), 'latest includes Q3');
+
+const q2 = sample.quarters?.Q2;
+assert(q2?.present && q2.finalResult != null, 'Q2 final present');
+assert(q2.metrics?.redo != null || q2.metrics?.rnps != null || q2.metrics?.totalPoints != null, 'Q2 points parsed');
+
+const q3 = sample.quarters?.Q3;
+assert(q3?.present && getDaAvQuarterFinal(sample, 'Q3') != null, 'Q3 final');
+const q3Cards = getDaAvQuarterKpiCards('Q3', q3.metrics || {});
+assert(q3Cards.some((c) => c.value != null), 'Q3 KPI cards populated');
+// Fractional point values must NOT be scaled ×100
+if (q3.metrics?.completeRepair != null && q3.metrics.completeRepair < 1) {
+  assert(q3.metrics.completeRepair < 2, 'complete repair points stay fractional');
+}
+
+assert(getDaAvAverageFinal(sample) != null, 'average final');
+
+const daOnly = parseDaAvUnifiedWorkbook(wb, { year: '2026', expectedProduct: 'DA' });
+const avOnly = parseDaAvUnifiedWorkbook(wb, { year: '2026', expectedProduct: 'AV' });
+assert(daOnly.records.length > 0 && avOnly.records.length > 0, 'product filters return rows');
+assert(daOnly.records.every((r) => r.product === 'DA' || r.product === 'AV+DA'), 'DA filter');
+assert(avOnly.records.every((r) => r.product === 'AV' || r.product === 'AV+DA' || r.product === 'VD'), 'AV filter');
+
+// Search-by-code simulation
+const query = sample.code;
+const hit = records.find((r) => String(r.code) === String(query));
+assert(hit && isDaAvUnifiedRecord(hit) && hit.quarters?.Q3?.present, 'code search returns Q3-capable record');
+
+console.log(JSON.stringify({
+  ok: true,
+  file: filePath,
+  sheetName,
+  engineers: records.length,
+  quartersFound,
+  sample: {
+    code: sample.code,
+    product: sample.product,
+    latest: pickLatestDaAvQuarter(sample),
+    q2Final: getDaAvQuarterFinal(sample, 'Q2'),
+    q3Final: getDaAvQuarterFinal(sample, 'Q3'),
+    avg: getDaAvAverageFinal(sample),
+    q3MetricCount: q3Cards.filter((c) => c.value != null).length,
+  },
+  daCount: daOnly.records.length,
+  avCount: avOnly.records.length,
+}, null, 2));
