@@ -221,6 +221,7 @@ import {
 } from '../lib/arabicFeedbackValidation';
 import {
   SCORA_ADMIN_EXTERNAL_LOGS_URL,
+  SCORA_MAIN_ORIGIN,
   SCORA_PUBLIC_FEEDBACK_URL,
   SCORA_PUBLIC_PATHS,
   SCORA_PUBLIC_SURVEY_URL,
@@ -6518,45 +6519,54 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
       {portalLaunchOverlay}
       <Header
         onHome={() => {
-          if (isAdminPortal) {
-            // Samsung / SCORA brand → leave Admin Portal and return to main home
-            if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admin')) {
-              window.location.assign('/');
+          // Brand / home → main SCORA gateway (https://samsungeg-scora.vercel.app/)
+          if (typeof window !== 'undefined') {
+            const host = window.location.hostname.toLowerCase();
+            const path = window.location.pathname.toLowerCase();
+            const onMainHost =
+              host === 'samsungeg-scora.vercel.app' ||
+              host === 'localhost' ||
+              host === '127.0.0.1';
+            if (!onMainHost || path.startsWith('/admin')) {
+              window.location.assign(`${SCORA_MAIN_ORIGIN}/`);
               return;
             }
-            setIsAdminPortal(false);
-            setAppMode(null);
-            setPortalRealm(null);
-            viewStackRef.current = ['APP_SELECTION'];
-            setView('APP_SELECTION');
-            return;
           }
-          // Portal home — never wipe to System Gateway
-          if (appMode) {
-            if (view !== 'HOME') navigateTo('HOME');
-            else setView('HOME');
+          setIsAdminPortal(false);
+          setAppMode(null);
+          setPortalRealm(null);
+          viewStackRef.current = ['APP_SELECTION'];
+          setView('APP_SELECTION');
+          try {
+            window.history.replaceState({ view: 'APP_SELECTION' }, '', '/');
+          } catch {
+            /* ignore */
           }
         }}
         onLogoClick={() => {
-          if (isAdminPortal) {
-            // Same as home: brand mark exits Admin Portal to the public gateway
-            if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admin')) {
-              window.location.assign('/');
+          // Samsung / SCORA logo → main portal home
+          if (typeof window !== 'undefined') {
+            const host = window.location.hostname.toLowerCase();
+            const path = window.location.pathname.toLowerCase();
+            const onMainHost =
+              host === 'samsungeg-scora.vercel.app' ||
+              host === 'localhost' ||
+              host === '127.0.0.1';
+            if (!onMainHost || path.startsWith('/admin')) {
+              window.location.assign(`${SCORA_MAIN_ORIGIN}/`);
               return;
             }
-            setIsAdminPortal(false);
-            setAppMode(null);
-            setPortalRealm(null);
-            viewStackRef.current = ['APP_SELECTION'];
-            setView('APP_SELECTION');
-            return;
           }
-          // Samsung / SCORA logo → normal portal Home (keep mode). Preserve stack for swipe-back.
-          if (appMode) {
-            if (view !== 'HOME') navigateTo('HOME');
-            else setView('HOME');
+          setIsAdminPortal(false);
+          setAppMode(null);
+          setPortalRealm(null);
+          viewStackRef.current = ['APP_SELECTION'];
+          setView('APP_SELECTION');
+          try {
+            window.history.replaceState({ view: 'APP_SELECTION' }, '', '/');
+          } catch {
+            /* ignore */
           }
-          // Already on gateway with no portal selected — stay put
         }}
         appMode={appMode}
         isAdminPortal={isAdminPortal}
