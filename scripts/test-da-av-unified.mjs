@@ -19,6 +19,7 @@ import {
   resolveDaAvDisplayName,
   preferDaAvPersonName,
   isDaAvHumanName,
+  daAvQuarterHasKpiDetail,
   TCS_DA_AV_UNIFIED_TEMPLATE_FILENAME,
   TCS_DA_AV_MASTER_HEADERS,
   TCS_DA_AV_TEMPLATE_SHEET,
@@ -64,7 +65,23 @@ assert(q2.metrics?.redo != null || q2.metrics?.rnps != null || q2.metrics?.total
 const q3 = sample.quarters?.Q3;
 assert(q3?.present && getDaAvQuarterFinal(sample, 'Q3') != null, 'Q3 final');
 const q3Cards = getDaAvQuarterKpiCards('Q3', q3.metrics || {});
+assert(q3Cards.length >= 9, `Q3 KPI card shell must always render, got ${q3Cards.length}`);
 assert(q3Cards.some((c) => c.value != null), 'Q3 KPI cards populated');
+assert(daAvQuarterHasKpiDetail(q3.metrics), 'Q3 metrics detail flag');
+// Legacy Firestore rows that only stored Final must still produce a visible card grid.
+const legacyEmptyCards = getDaAvQuarterKpiCards('Q3', {});
+assert(legacyEmptyCards.length >= 9, 'empty Q3 metrics still yield KPI card shells');
+assert(legacyEmptyCards.every((c) => c.value == null), 'empty metrics → N/A values');
+assert(!daAvQuarterHasKpiDetail({}), 'empty metrics has no detail');
+// Screenshot case: Final ≈ 96.9 must carry point KPIs after Master Results parse
+const shot = records.find((r) => r.code === '7886002673') || records.find(
+  (r) => r.quarters?.Q3?.finalResult != null && Math.abs(r.quarters.Q3.finalResult - 96.9) < 0.05,
+);
+if (shot) {
+  assert(daAvQuarterHasKpiDetail(shot.quarters.Q3.metrics), `96.9 engineer ${shot.code} must have Q3 point KPIs`);
+  const shotCards = getDaAvQuarterKpiCards('Q3', shot.quarters.Q3.metrics);
+  assert(shotCards.filter((c) => c.value != null).length >= 5, '96.9 engineer KPI cards visible');
+}
 // Fractional point values must NOT be scaled ×100
 if (q3.metrics?.completeRepair != null && q3.metrics.completeRepair < 1) {
   assert(q3.metrics.completeRepair < 2, 'complete repair points stay fractional');

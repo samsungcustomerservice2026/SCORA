@@ -806,6 +806,8 @@ function q2Q3KpiCards(metrics = {}) {
 
 /**
  * KPI cards for DA/AV search/dossier — quarter-specific criteria from quarters{}.
+ * Always returns the fixed card shell for Q1–Q4 so the grid never collapses when
+ * Firestore still has legacy `{ present, finalResult, metrics: {} }` rows.
  */
 export function getDaAvQuarterKpiCards(quarterKey, metrics = {}) {
   const q = String(quarterKey || '').toUpperCase();
@@ -821,12 +823,13 @@ export function getDaAvQuarterKpiCards(quarterKey, metrics = {}) {
       metricCard('Linkage Ratio', m.linkageRatio, 'pct'),
     ];
   }
-  if (q === 'Q2' || q === 'Q3' || q === 'Q4') {
-    return q2Q3KpiCards(m);
-  }
-  return Object.entries(m)
-    .filter(([, v]) => v != null && Number.isFinite(Number(v)))
-    .map(([k, v]) => metricCard(k, v, 'number'));
+  // Q2 / Q3 / Q4 / unknown → same points layout (never return [] from empty metrics).
+  return q2Q3KpiCards(m);
+}
+
+/** True when at least one quarter metric cell has a finite value. */
+export function daAvQuarterHasKpiDetail(metrics = {}) {
+  return Object.values(metrics || {}).some((v) => v != null && Number.isFinite(Number(v)));
 }
 
 export function formatDaAvKpiValue(card) {
