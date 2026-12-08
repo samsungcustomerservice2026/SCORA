@@ -3217,13 +3217,13 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       const code = String(eng?.code || eng?.engineerCode || '').trim();
       const asc = String(eng?.asc || '').trim();
       const primary = resolveDaAvDisplayName(eng);
-      // When primary already shows the person name, secondary is code · ASC (not code twice).
+      // Person name on primary → secondary is code · ASC. Code on primary → ASC only (no duplicate).
       if (isDaAvHumanName(primary, code)) {
         if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
         return code || (asc !== 'N/A' ? asc : '') || '';
       }
-      if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
-      return code || (asc !== 'N/A' ? asc : '') || '';
+      if (asc && asc !== 'N/A') return asc;
+      return '';
     }
     const asc = String(eng?.asc || '').trim();
     if (asc && asc !== 'N/A') return asc;
