@@ -154,6 +154,8 @@ import {
   TCS_DA_AV_UNIFIED_TEMPLATE_VERSION,
   TCS_DA_AV_UNIFIED_FORMAT,
   resolveDaAvDisplayName,
+  preferDaAvPersonName,
+  isDaAvHumanName,
   getDaAvQuarterKpiCards,
   formatDaAvKpiValue,
   getDaAvQuarterFinal,
@@ -3198,6 +3200,12 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     if (appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD') {
       const code = String(eng?.code || eng?.engineerCode || '').trim();
       const asc = String(eng?.asc || '').trim();
+      const primary = resolveDaAvDisplayName(eng);
+      // When primary already shows the person name, secondary is code · ASC (not code twice).
+      if (isDaAvHumanName(primary, code)) {
+        if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
+        return code || (asc !== 'N/A' ? asc : '') || '';
+      }
       if (code && asc && asc !== 'N/A') return `${code} · ${asc}`;
       return code || (asc !== 'N/A' ? asc : '') || '';
     }
@@ -6317,6 +6325,14 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   }
                 : {}),
             };
+            // DA/AV Master Results often ships blank Engineer Name — never overwrite a stored human name with the numeric code.
+            if (isDaAvUnified || appMode === 'TCS_DA' || appMode === 'TCS_AV' || appMode === 'TCS_VD') {
+              const preservedName = preferDaAvPersonName(existing, rec, existing?.name, rec?.name);
+              if (preservedName) finalRec.name = preservedName;
+              const existingSba = String(existing?.sbaId || '').trim();
+              const incomingSba = String(rec?.sbaId || '').trim();
+              finalRec.sbaId = existingSba || incomingSba || finalRec.sbaId || '';
+            }
           }
         } else {
           finalRec = { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
