@@ -37,6 +37,11 @@ function getQuarterFromMonth(monthName) {
   return null;
 }
 
+const CALENDAR_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
 /** True when a quarters{} block has a usable Final / Actual / GT or present metrics. */
 export function quarterBlockHasResults(block) {
   if (!block || typeof block !== 'object') return false;
@@ -49,6 +54,29 @@ export function quarterBlockHasResults(block) {
   }
   // present missing/undefined + no scores → unfinished placeholder (common for empty Q4)
   return false;
+}
+
+/**
+ * Legacy month/quarter rows need a real TCS / evaluation score.
+ * Template KPI strings (examScore:"80") with tcsScore 0 must NOT invent unfinished Q4.
+ */
+export function legacyRowHasResults(row) {
+  if (!row || typeof row !== 'object') return false;
+  const score = Number(row.engineerEvaluation ?? row.tcsScore ?? row.finalResultAvg);
+  return Number.isFinite(score) && score > 0;
+}
+
+/** Map only real calendar month names → Qn (ignore ASC names wrongly stored in month). */
+export function legacyMonthToQuarter(monthName) {
+  if (monthName === undefined || monthName === null || monthName === '') return null;
+  if (typeof monthName === 'number' && monthName >= 1 && monthName <= 12) {
+    return `Q${Math.floor((monthName - 1) / 3) + 1}`;
+  }
+  const m = String(monthName).trim().toLowerCase();
+  if (!m || /^Q[1-4]$/i.test(m)) return null;
+  const hit = CALENDAR_MONTHS.find((name) => name === m || name.startsWith(m.slice(0, 3)));
+  if (!hit) return null;
+  return `Q${Math.floor(CALENDAR_MONTHS.indexOf(hit) / 3) + 1}`;
 }
 
 /**
@@ -89,8 +117,11 @@ export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
       return;
     }
 
+    // Junk / incomplete legacy rows (month=November, tcsScore=0) must not open unfinished Q4.
+    if (!legacyRowHasResults(e)) return;
+
     if (e?.month) {
-      const q = getQuarterFromMonth(e.month);
+      const q = legacyMonthToQuarter(e.month);
       if (q && /^Q[1-4]$/.test(q)) seen.add(`${q}-${yk}`);
     }
     let qf = String(e?.quarter || '').toUpperCase().replace(/\s/g, '');
