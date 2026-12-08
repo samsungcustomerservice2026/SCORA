@@ -129,6 +129,8 @@ import {
   isUnifiedEngineerRecord,
   getUnifiedAverageFinalResult,
   getUnifiedQuarterFinalResult,
+  getUnifiedQuarterActualResult,
+  getUnifiedQuarterGeneralTotal,
   engineerHasQuarter,
   flattenQuarterForDisplay,
   listPresentQuarters,
@@ -145,6 +147,10 @@ import {
   normalizeMxEngineerCode,
 } from '../lib/tcsMxUnifiedExcel';
 import {
+  computeActualImprovement,
+  isEligibleForMxWinnerRanking,
+} from '../lib/tcsMxWeighting';
+import {
   workbookHasDaAvQuarterlyResults,
   parseDaAvUnifiedWorkbook,
   downloadDaAvUnifiedTemplate,
@@ -156,6 +162,13 @@ import {
   getDaAvQuarterFinal,
   getDaAvAverageFinal,
 } from '../lib/tcsDaAvUnifiedExcel';
+import {
+  collectDashboardQuarterKeys,
+  legacyRowHasResults,
+  legacyMonthToQuarter,
+  hasDashboardEngineerCode,
+  quarterBlockHasResults,
+} from '../lib/tcsDashboardQuarters';
 import {
   calculateReceptionistScore,
   calculateGalaxyConsultantScore,
@@ -3659,14 +3672,20 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
         });
         return;
       }
-      const key = `${e.month}-${e.year}`;
-      if (!seen.has(key) && e.month && e.year) {
+      // Skip junk legacy rows (e.g. month=November with tcsScore 0, or ASC name in month).
+      if (!legacyRowHasResults(e)) return;
+      if (!legacyMonthToQuarter(e.month)) return;
+      const year = normalizeYearKey(e.year);
+      if (!e.month || !year) return;
+      const key = `${e.month}-${year}`;
+      if (!seen.has(key)) {
         seen.add(key);
-        periods.push({ key, month: e.month, year: e.year });
+        periods.push({ key, month: e.month, year });
       }
     });
     return periods.sort((a, b) => {
-      const ya = parseInt(a.year), yb = parseInt(b.year);
+      const ya = parseInt(a.year, 10);
+      const yb = parseInt(b.year, 10);
       if (ya !== yb) return ya - yb;
       return getMonthIndex(a.month) - getMonthIndex(b.month);
     });
@@ -3901,76 +3920,88 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     });
   }, [isTcsMode, effectiveHofMonth, engineers, appMode, tcsMxRoleTab, resolveScoreForPeriod]);
 
-  // ─── Quarterly: all unique quarter keys, sorted latest-first ─────────────────
+  // ─── Quarterly navigator ────────────────────────────────────────────────────
+  // MX Engineers: Q4 is unfinished (empty Excel cells) — hide every Q4-* key until
+  // coded engineers actually have Q4 finals. (cache-bust 2026-12-08-q4hide)
   const allQuarterKeys = useMemo(() => {
-    const seen = new Set();
-    engineers.forEach(e => {
-      const yk = normalizeYearKey(e.year);
-      if (!yk) return;
-      if (e.month) {
-        const q = getQuarter(e.month);
-        if (q && /^Q[1-4]$/.test(q)) seen.add(`${q}-${yk}`);
-      }
-      let qf = String(e.quarter || '').toUpperCase().replace(/\s/g, '');
-      if (/^[1-4]$/.test(qf)) qf = `Q${qf}`;
-      if (/^Q[1-4]$/.test(qf)) seen.add(`${qf}-${yk}`);
-      // Unified engineer docs (and any role row with quarters{})
-      Object.keys(e.quarters || {}).forEach((qk) => {
-        const q = String(qk || '').toUpperCase();
-        if (/^Q[1-4]$/.test(q) && e.quarters?.[qk]?.present !== false) {
-          seen.add(`${q}-${yk}`);
-        }
-      });
+    const keys = collectDashboardQuarterKeys(engineers, {
+      isTcsMode,
+      appMode,
+      product: resolveTcsDashboardProduct(appMode) || '',
+      mxRole: appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers',
+      winnersConfigs: tcsWinnersConfigs,
     });
-    // Manual dashboard winners often exist for a quarter before roster rows are uploaded.
-    // Include those quarters so Receptionists / Galaxy Consultants can navigate to the saved period.
-    if (isTcsMode) {
-      const product = resolveTcsDashboardProduct(appMode) || '';
-      const mxRole = appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers';
-      tcsWinnersConfigs.forEach((cfg) => {
-        if (!product || String(cfg?.product || '').toUpperCase() !== product) return;
-        if (appMode === 'TCS_MX') {
-          const cfgRole = String(cfg?.mxRole || 'engineers');
-          if (cfgRole !== mxRole) return;
-        }
-        const qk = String(cfg?.quarterKey || '').toUpperCase();
-        if (/^Q[1-4]-\d{4}$/.test(qk) && Array.isArray(cfg?.winners) && cfg.winners.length > 0) {
-          seen.add(qk);
-        }
-      });
-    }
-    return [...seen]
-      .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
-      .sort((a, b) => {
-        const [qa, ya] = a.split('-');
-        const [qb, yb] = b.split('-');
-        if (parseInt(yb, 10) !== parseInt(ya, 10)) return parseInt(yb, 10) - parseInt(ya, 10);
-        return parseInt(qb.replace('Q', ''), 10) - parseInt(qa.replace('Q', ''), 10);
-      });
+    if (!(appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers')) return keys;
+    return keys.filter((k) => {
+      const key = String(k || '').toUpperCase();
+      if (!key.startsWith('Q4-')) return true;
+      const year = key.split('-')[1];
+      const hasRealQ4 = engineers.some(
+        (e) =>
+          hasDashboardEngineerCode(e) &&
+          normalizeYearKey(e.year) === year &&
+          quarterBlockHasResults(e?.quarters?.Q4 || e?.quarters?.q4),
+      );
+      return hasRealQ4;
+    });
   }, [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs]);
 
-  const effectiveQuarterKey = selectedQuarterKey || allQuarterKeys[0] || null;
+  const effectiveQuarterKey = useMemo(() => {
+    let preferred =
+      selectedQuarterKey && allQuarterKeys.includes(selectedQuarterKey)
+        ? selectedQuarterKey
+        : allQuarterKeys[0] || null;
+    // Absolute guard: never show Q4 on MX Engineers when it is not in the allowed key list.
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      preferred &&
+      String(preferred).toUpperCase().startsWith('Q4-')
+    ) {
+      preferred = allQuarterKeys.find((k) => !String(k).toUpperCase().startsWith('Q4-')) || null;
+    }
+    return preferred;
+  }, [selectedQuarterKey, allQuarterKeys, appMode, tcsMxRoleTab]);
+
   const effectiveHomeQuarterKey = useMemo(() => {
     if (homeViewMode === 'QUARTERLY') return effectiveQuarterKey;
     const parsed = parseMonthYearKey(effectiveHofMonth);
     const monthQuarter = getQuarter(parsed.month);
     const yearKey = normalizeYearKey(parsed.year);
+    // Never let a monthly November/December remnant force Q4 on MX Engineers.
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      monthQuarter === 'Q4' &&
+      yearKey &&
+      !allQuarterKeys.includes(`Q4-${yearKey}`)
+    ) {
+      return effectiveQuarterKey;
+    }
     if (monthQuarter && yearKey) return `${monthQuarter}-${yearKey}`;
     return effectiveQuarterKey;
-  }, [homeViewMode, effectiveQuarterKey, effectiveHofMonth]);
+  }, [homeViewMode, effectiveQuarterKey, effectiveHofMonth, appMode, tcsMxRoleTab, allQuarterKeys]);
   const winnersScopeQuarterKey = useMemo(() => {
-    if (effectiveHomeQuarterKey) return effectiveHomeQuarterKey;
-    if (effectiveQuarterKey) return effectiveQuarterKey;
+    if (effectiveHomeQuarterKey && allQuarterKeys.includes(effectiveHomeQuarterKey)) {
+      return effectiveHomeQuarterKey;
+    }
+    if (effectiveQuarterKey && allQuarterKeys.includes(effectiveQuarterKey)) {
+      return effectiveQuarterKey;
+    }
+    // Prefer latest quarter that actually has uploaded results (never jump to winners-only Q4).
+    if (allQuarterKeys.length) return allQuarterKeys[0];
     if (!isTcsMode) return null;
+    // Alternate MX roles may still resolve winners before roster rows exist.
+    if (!(appMode === 'TCS_MX' && tcsMxRoleTab !== 'engineers')) return null;
     const product = resolveTcsDashboardProduct(appMode) || '';
-    const mxRole = appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers';
+    const mxRole = tcsMxRoleTab;
     const keys = Array.from(winnersConfigMap.keys())
       .filter((k) => isWinnersMapKeyForRole(k, product, mxRole))
       .map((k) => k.split('-').slice(0, 2).join('-'))
       .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
       .sort((a, b) => quarterKeyToIndex(b) - quarterKeyToIndex(a));
     return keys[0] || null;
-  }, [effectiveHomeQuarterKey, effectiveQuarterKey, isTcsMode, winnersConfigMap, appMode, tcsMxRoleTab]);
+  }, [effectiveHomeQuarterKey, effectiveQuarterKey, allQuarterKeys, isTcsMode, winnersConfigMap, appMode, tcsMxRoleTab]);
   const tcsDashboardProduct = resolveTcsDashboardProduct(appMode);
   const resolvedTcsWinnersConfig = useMemo(() => {
     if (!isTcsMode || !tcsDashboardProduct || !winnersScopeQuarterKey) return null;
@@ -4072,8 +4103,25 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
 
   /** TCS quarterly pill: Q1 · MX when product is uniform; otherwise Q1 · 2025 */
   const tcsQuarterPeriodLabel = useMemo(() => {
-    if (!effectiveQuarterKey || !/^Q[1-4]-\d{4}$/.test(effectiveQuarterKey)) return 'No Data';
-    const [q, y] = effectiveQuarterKey.split('-');
+    let key = effectiveQuarterKey;
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      key &&
+      String(key).toUpperCase().startsWith('Q4-')
+    ) {
+      key = allQuarterKeys.find((k) => !String(k).toUpperCase().startsWith('Q4-')) || null;
+    }
+    if (!key || !/^Q[1-4]-\d{4}$/.test(key)) return 'No Data';
+    const [q, y] = key.split('-');
+    // Hard stop: unfinished Q4 must never render on MX Engineers pill.
+    if (appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers' && q === 'Q4') {
+      return allQuarterKeys[0]
+        ? `${String(allQuarterKeys[0]).split('-')[0]} · MX`
+        : 'Q3 · MX';
+    }
+    const dashProduct = resolveTcsDashboardProduct(appMode);
+    if (dashProduct) return `${q} · ${dashProduct}`;
     const prods = new Set();
     engineers.forEach((e) => {
       const yNorm = normalizeYearKey(e.year);
@@ -4087,10 +4135,8 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       if (p) prods.add(p);
     });
     if (prods.size === 1) return `${q} · ${[...prods][0]}`;
-    const dashProduct = resolveTcsDashboardProduct(appMode);
-    if (dashProduct) return `${q} · ${dashProduct}`;
     return `${q} · ${y}`;
-  }, [effectiveQuarterKey, engineers, appMode]);
+  }, [effectiveQuarterKey, allQuarterKeys, engineers, appMode, tcsMxRoleTab]);
 
   useEffect(() => {
     if (!allQuarterKeys.length) return;
@@ -4235,6 +4281,27 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
           return getMonthIndex(b.month) - getMonthIndex(a.month);
         });
         const pick = sorted[0];
+        // MX unified: winners / quarter leaderboard use General Total; require current-quarter Actual.
+        // Missing prior-quarter Actuals do NOT exclude the engineer. DA/AV unchanged.
+        if (isUnifiedEngineerRecord(pick) && appMode === 'TCS_MX') {
+          const weighted = recomputeUnifiedDerivedScores(pick);
+          const actual = getUnifiedQuarterActualResult(weighted, q);
+          const generalTotal = getUnifiedQuarterGeneralTotal(weighted, q);
+          if (!isEligibleForMxWinnerRanking(q, actual, generalTotal)) return null;
+          const prevQ = q === 'Q2' ? 'Q1' : q === 'Q3' ? 'Q2' : q === 'Q4' ? 'Q3' : null;
+          const prevActual = prevQ ? getUnifiedQuarterActualResult(weighted, prevQ) : null;
+          const improvement = computeActualImprovement(prevActual, actual);
+          return {
+            ...weighted,
+            tcsScore: generalTotal,
+            avgScore: Number(Number(generalTotal).toFixed(1)),
+            actualResult: actual,
+            generalTotal,
+            actualImprovement: improvement,
+            monthCount: rows.length,
+            displayRank: 0,
+          };
+        }
         const periodScore = isUnifiedEngineerRecord(pick)
           ? (getUnifiedQuarterFinalResult(pick, q) ?? resolveTcsDashboardScore(pick))
           : resolveTcsDashboardScore(pick);
@@ -4246,6 +4313,7 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
           displayRank: 0,
         };
       })
+      .filter(Boolean)
       .sort((a, b) => b.avgScore - a.avgScore)
       .map((e, i, arr) => {
         if (i === 0 || e.avgScore < arr[i - 1].avgScore) e.displayRank = i + 1;
@@ -6930,7 +6998,13 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <div className="flex min-w-0 max-w-[min(100%,20rem)] items-center gap-2 rounded-2xl border border-blue-500/20 bg-zinc-900 px-4 py-3 sm:gap-3 sm:px-8 sm:py-4">
                       <TrendingUp className="w-4 h-4 text-blue-400" />
                       <span className="truncate text-center text-xs font-black uppercase tracking-widest text-white sm:text-base">
-                        {appMode?.startsWith('PQA') ? '2026 — Year to Date' : tcsQuarterPeriodLabel}
+                        {appMode?.startsWith('PQA')
+                          ? '2026 — Year to Date'
+                          : appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers'
+                            // Same idea as DA/AV / GC / receptionist: only show quarters that exist.
+                            // MX Engineers Q4 cells are empty — never paint Q4 on this pill.
+                            ? `${String((allQuarterKeys.find((k) => !/^Q4-/i.test(k)) || allQuarterKeys[0] || 'Q3-2026').split('-')[0])} · MX`
+                            : tcsQuarterPeriodLabel}
                       </span>
                     </div>
                     {!appMode?.startsWith('PQA') && (
@@ -8969,22 +9043,30 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                   || presentQs[presentQs.length - 1]
                                   || qKeys[0];
                                 const qBlock = eng.quarters?.[activeQ];
-                                const qFinal = getUnifiedQuarterFinalResult(eng, activeQ);
+                                const qActual = getUnifiedQuarterActualResult(eng, activeQ);
+                                const qGeneralTotal = getUnifiedQuarterGeneralTotal(eng, activeQ);
+                                const qFinal = qActual ?? getUnifiedQuarterFinalResult(eng, activeQ);
                                 const qPresent = engineerHasQuarter(eng, activeQ);
                                 const flat = qPresent ? flattenQuarterForDisplay(qBlock) : null;
                                 const avgFinal = getUnifiedAverageFinalResult(eng);
+                                const prevQKey = activeQ === 'Q2' ? 'Q1' : activeQ === 'Q3' ? 'Q2' : activeQ === 'Q4' ? 'Q3' : null;
+                                const actualImprovement = prevQKey
+                                  ? computeActualImprovement(getUnifiedQuarterActualResult(eng, prevQKey), qActual)
+                                  : null;
                                 const kpiCards = getUnifiedQuarterKpiCards(activeQ, flat);
                                 return (
                                   <div className="space-y-6">
                                     <div>
-                                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-3">Available finals (avg of filled Qs)</p>
+                                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-3">Actual quarterly results (avg of filled Qs)</p>
                                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
                                         {qKeys.map((q) => {
-                                          const fr = getUnifiedQuarterFinalResult(eng, q);
+                                          const fr = getUnifiedQuarterActualResult(eng, q) ?? getUnifiedQuarterFinalResult(eng, q);
+                                          const gt = getUnifiedQuarterGeneralTotal(eng, q);
                                           return (
                                             <div key={`sum-${q}`} className="rounded-xl border border-white/10 bg-black/30 px-3 py-2">
                                               <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{q}</p>
                                               <p className="text-sm font-black text-white tabular-nums mt-1">{fr != null ? fr.toFixed(1) : 'N/A'}</p>
+                                              <p className="text-[9px] text-zinc-500 mt-1 tabular-nums">GT {gt != null ? gt.toFixed(1) : 'N/A'}</p>
                                             </div>
                                           );
                                         })}
@@ -9026,8 +9108,14 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                           <span className="text-3xl md:text-4xl font-black text-white italic tabular-nums">
                                             {qFinal != null ? qFinal.toFixed(1) : 'N/A'}
                                           </span>
-                                          <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest mt-1">{activeQ} Final Result</p>
-                                          <p className="text-[9px] text-zinc-500 mt-1">TCS Rank (avg of available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}</p>
+                                          <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest mt-1">{activeQ} Actual</p>
+                                          <p className="text-[9px] text-zinc-500 mt-1">General Total: {qGeneralTotal != null ? qGeneralTotal.toFixed(1) : 'N/A'}</p>
+                                          {actualImprovement != null && (
+                                            <p className="text-[9px] text-zinc-500 mt-1">
+                                              QoQ Actual: {actualImprovement >= 0 ? '+' : ''}{actualImprovement.toFixed(1)}
+                                            </p>
+                                          )}
+                                          <p className="text-[9px] text-zinc-500 mt-1">Avg Actual (available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}</p>
                                         </div>
                                       </div>
 
@@ -9146,22 +9234,30 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                       || presentQs[presentQs.length - 1]
                       || qKeys[0];
                     const qBlock = uEng.quarters?.[activeQ];
-                    const qFinal = getUnifiedQuarterFinalResult(uEng, activeQ);
+                    const qActual = getUnifiedQuarterActualResult(uEng, activeQ);
+                    const qGeneralTotal = getUnifiedQuarterGeneralTotal(uEng, activeQ);
+                    const qFinal = qActual ?? getUnifiedQuarterFinalResult(uEng, activeQ);
                     const qPresent = engineerHasQuarter(uEng, activeQ);
                     const flat = qPresent ? flattenQuarterForDisplay(qBlock) : null;
+                    const prevQKey = activeQ === 'Q2' ? 'Q1' : activeQ === 'Q3' ? 'Q2' : activeQ === 'Q4' ? 'Q3' : null;
+                    const actualImprovement = prevQKey
+                      ? computeActualImprovement(getUnifiedQuarterActualResult(uEng, prevQKey), qActual)
+                      : null;
                     const kpiCards = getUnifiedQuarterKpiCards(activeQ, flat);
 
                     return (
                       <div className="space-y-8">
                         <div className="flex flex-col items-center gap-4">
-                          <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Available finals (avg of filled Qs)</p>
+                          <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Actual quarterly results (avg of filled Qs)</p>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full max-w-2xl">
                             {qKeys.map((q) => {
-                              const fr = getUnifiedQuarterFinalResult(uEng, q);
+                              const fr = getUnifiedQuarterActualResult(uEng, q) ?? getUnifiedQuarterFinalResult(uEng, q);
+                              const gt = getUnifiedQuarterGeneralTotal(uEng, q);
                               return (
                                 <div key={`dossier-sum-${q}`} className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-center">
                                   <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{q}</p>
                                   <p className="text-sm font-black text-white tabular-nums mt-1">{fr != null ? fr.toFixed(1) : 'N/A'}</p>
+                                  <p className="text-[9px] text-zinc-500 mt-1 tabular-nums">GT {gt != null ? gt.toFixed(1) : 'N/A'}</p>
                                 </div>
                               );
                             })}
@@ -9194,12 +9290,20 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                         <div className="glass-card rounded-[2.5rem] p-8 flex flex-col md:flex-row items-center gap-8 border-blue-500/10">
                           <div className="flex flex-col items-center md:border-r border-white/5 md:pr-8 flex-shrink-0">
                             <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-2">
-                              {activeQ} Final Result
+                              {activeQ} Actual
                             </span>
                             <TierLogo tier={getMxEvaluationTier(qFinal ?? avgFinal)} size="xl" />
                             <span className="text-4xl font-black text-white mt-3 tabular-nums">
                               {qFinal != null ? qFinal.toFixed(1) : 'N/A'}
                             </span>
+                            <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mt-2">
+                              General Total {qGeneralTotal != null ? qGeneralTotal.toFixed(1) : 'N/A'}
+                            </span>
+                            {actualImprovement != null && (
+                              <span className="text-[9px] text-zinc-500 mt-1">
+                                QoQ Actual {actualImprovement >= 0 ? '+' : ''}{actualImprovement.toFixed(1)}
+                              </span>
+                            )}
                             <span className="text-[10px] text-zinc-500 mt-2">
                               TCS Rank (avg of available Qs): {avgFinal != null ? avgFinal.toFixed(1) : 'N/A'}
                             </span>

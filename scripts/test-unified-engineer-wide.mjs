@@ -5,6 +5,8 @@
 import {
   parseEngineerWideSheetRows,
   getUnifiedAverageFinalResult,
+  getUnifiedQuarterActualResult,
+  getUnifiedQuarterGeneralTotal,
   engineerHasQuarter,
   toDisplayPercent,
   buildUnifiedEngineerTemplateWorkbook,
@@ -65,19 +67,22 @@ assert(!both?.quarters?.Q4?.present, 'Q4 empty is not fabricated');
 assert(Math.abs(both.quarters.Q1.metrics.ssr - 21.875) < 0.001, `SSR% scaled, got ${both.quarters.Q1.metrics.ssr}`);
 assert(Math.abs(both.quarters.Q2.metrics.maintenancemode - 32) < 0.001, `Maint% scaled, got ${both.quarters.Q2.metrics.maintenancemode}`);
 assert(Math.abs(both.quarters.Q2.metrics.drnps - 94.2) < 0.01, 'DRNPS already 0-100 kept');
-assert(Math.abs(both.quarters.Q3.finalResult - 91.5) < 0.01, 'Q3 final');
+assert(Math.abs(getUnifiedQuarterActualResult(both, 'Q3') - 91.5) < 0.01, 'Q3 Actual');
+const q3Gt = getUnifiedQuarterGeneralTotal(both, 'Q3');
+const expectedQ3Gt = 85.296 * 0.05 + 62.37 * 0.2 + 91.5 * 0.75;
+assert(Math.abs(q3Gt - expectedQ3Gt) < 0.01, `Q3 General Total, got ${q3Gt}`);
 const avg = getUnifiedAverageFinalResult(both);
-assert(Math.abs(avg - (85.296 + 62.37 + 91.5) / 3) < 0.01, `avg final, got ${avg}`);
+assert(Math.abs(avg - (85.296 + 62.37 + 91.5) / 3) < 0.01, `avg Actual, got ${avg}`);
 assert(JSON.stringify(listUnifiedQuarterKeys(both)) === JSON.stringify(['Q1', 'Q2', 'Q3', 'Q4']), 'always show Q1–Q4 tabs');
 
 const q1only = records.find((r) => r.code === '7886000002');
 assert(engineerHasQuarter(q1only, 'Q1') && !engineerHasQuarter(q1only, 'Q2'), 'Q1 only');
-assert(getUnifiedAverageFinalResult(q1only) === 87.5, 'Q1-only avg = Q1 final');
+assert(getUnifiedAverageFinalResult(q1only) === 87.5, 'Q1-only avg = Q1 Actual');
 
 const q2only = records.find((r) => r.code === '7886000003');
 assert(!engineerHasQuarter(q2only, 'Q1') && engineerHasQuarter(q2only, 'Q2'), 'Q2 only present');
-assert(q2only.quarters.Q2.finalResult == null, 'Q2 final null when blank');
-assert(getUnifiedAverageFinalResult(q2only) == null, 'avg null when no finals');
+assert(q2only.quarters.Q2.actualResult == null && q2only.quarters.Q2.finalResult == null, 'Q2 scores null when blank');
+assert(getUnifiedAverageFinalResult(q2only) == null, 'avg null when no Actuals');
 
 assert(toDisplayPercent(0.21875, 'SSR %') === 21.875, 'toDisplayPercent');
 assert(toDisplayPercent(94.2, 'DRNPS %') === 94.2, 'no double scale');
@@ -96,21 +101,25 @@ assert(merged.quarters.Q1.finalResult === 88, 'preserve Q1');
 assert(merged.quarters.Q3.finalResult === 99, 'apply Q3');
 
 const q3Only = recomputeUnifiedDerivedScores({
+  product: 'MX',
   quarters: {
     Q3: { present: true, finalResult: 92.5, metrics: {} },
   },
 });
-assert(q3Only.tcsScore === 92.5, 'Q3-only average is Q3 final (not 0)');
+assert(q3Only.tcsScore === 92.5, 'Q3-only average is Q3 Actual (not 0)');
+assert(Math.abs(getUnifiedQuarterGeneralTotal(q3Only, 'Q3') - 69.375) < 0.001, 'Q3-only GT = 75% of Actual');
 assert(pickLatestQuarterWithFinal(q3Only) === 'Q3', 'latest with final is Q3');
 
 const q12 = recomputeUnifiedDerivedScores({
+  product: 'MX',
   quarters: {
     Q1: { present: true, finalResult: 80, metrics: {} },
     Q2: { present: true, finalResult: 100, metrics: {} },
   },
 });
-assert(Math.abs(q12.tcsScore - 90) < 0.001, 'Q1+Q2 average');
+assert(Math.abs(q12.tcsScore - 90) < 0.001, 'Q1+Q2 Actual average');
 assert(q12.tcsScore !== 0, 'never coerce to 0');
+assert(Math.abs(getUnifiedQuarterGeneralTotal(q12, 'Q2') - (80 * 0.25 + 100 * 0.75)) < 0.001, 'Q2 GT from Actuals');
 
 const wb = buildUnifiedEngineerTemplateWorkbook();
 assert(wb.SheetNames.includes('Engineer_Wide'), 'template wide');
@@ -119,6 +128,8 @@ assert(wb.SheetNames.includes('Engineer_KPI_Detail'), 'template detail');
 const wideHeaders = XLSX.utils.sheet_to_json(wb.Sheets.Engineer_Wide, { header: 1 })[0];
 assert(wideHeaders.some((h) => String(h).startsWith('Q3 -')), 'template includes Q3');
 assert(wideHeaders.some((h) => String(h).startsWith('Q4 -')), 'template includes Q4');
+assert(wideHeaders.includes('Q1 Actual'), 'template includes Q1 Actual trailer');
+assert(wideHeaders.includes('Q3 General Total'), 'template includes Q3 General Total trailer');
 
 console.log('OK — unified Engineer_Wide parser checks passed');
 console.log(JSON.stringify({
