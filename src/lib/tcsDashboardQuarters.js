@@ -144,5 +144,22 @@ export function collectDashboardQuarterKeys(engineers = [], opts = {}) {
     }
   }
 
-  return sortQuarterKeysLatestFirst([...seen]);
+  let keys = sortQuarterKeysLatestFirst([...seen]);
+
+  // MX Engineers only (not GC / receptionist / DA / AV): unfinished Q4 has empty cells —
+  // never list Q4-* until a coded engineer has a real Q4 Final/Actual/GT.
+  if (isTcsMode && appMode === 'TCS_MX' && (mxRole || 'engineers') === 'engineers') {
+    keys = keys.filter((k) => {
+      if (!String(k).toUpperCase().startsWith('Q4-')) return true;
+      const year = String(k).split('-')[1];
+      return (engineers || []).some(
+        (e) =>
+          hasDashboardEngineerCode(e) &&
+          normalizeYearKey(e?.year) === year &&
+          quarterBlockHasResults(e?.quarters?.Q4 || e?.quarters?.q4),
+      );
+    });
+  }
+
+  return keys;
 }

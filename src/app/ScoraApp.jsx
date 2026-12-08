@@ -6998,7 +6998,13 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <div className="flex min-w-0 max-w-[min(100%,20rem)] items-center gap-2 rounded-2xl border border-blue-500/20 bg-zinc-900 px-4 py-3 sm:gap-3 sm:px-8 sm:py-4">
                       <TrendingUp className="w-4 h-4 text-blue-400" />
                       <span className="truncate text-center text-xs font-black uppercase tracking-widest text-white sm:text-base">
-                        {appMode?.startsWith('PQA') ? '2026 — Year to Date' : tcsQuarterPeriodLabel}
+                        {appMode?.startsWith('PQA')
+                          ? '2026 — Year to Date'
+                          : appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers'
+                            // Same idea as DA/AV / GC / receptionist: only show quarters that exist.
+                            // MX Engineers Q4 cells are empty — never paint Q4 on this pill.
+                            ? `${String((allQuarterKeys.find((k) => !/^Q4-/i.test(k)) || allQuarterKeys[0] || 'Q3-2026').split('-')[0])} · MX`
+                            : tcsQuarterPeriodLabel}
                       </span>
                     </div>
                     {!appMode?.startsWith('PQA') && (

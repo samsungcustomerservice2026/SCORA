@@ -261,9 +261,18 @@ export function listPresentQuarters(eng) {
   const quarters = normalizeUnifiedQuarters(eng?.quarters || {});
   return TCS_MX_UNIFIED_QUARTER_KEYS.filter((q) => {
     const block = quarters[q];
-    if (!block) return false;
-    if (block.present) return true;
-    return block.finalResult != null && Number.isFinite(Number(block.finalResult));
+    if (!block || block.present === false) return false;
+    // Match DA/AV / GC behavior: empty Q4 cells (pending weighting, no Final) stay hidden.
+    if (block.weighting?.pending && block.finalResult == null && block.actualResult == null) {
+      return false;
+    }
+    return (
+      (block.finalResult != null && Number.isFinite(Number(block.finalResult))) ||
+      (block.actualResult != null && Number.isFinite(Number(block.actualResult))) ||
+      (block.generalTotal != null && Number.isFinite(Number(block.generalTotal))) ||
+      (block.present === true &&
+        Object.values(block.metrics || {}).some((v) => v != null && Number.isFinite(Number(v))))
+    );
   });
 }
 
