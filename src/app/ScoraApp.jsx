@@ -163,6 +163,7 @@ import {
   isDaAvUnifiedRecord,
   listDaAvPresentQuarters,
   pickLatestDaAvQuarter,
+  daAvQuarterHasKpiDetail,
 } from '../lib/tcsDaAvUnifiedExcel';
 import {
   calculateReceptionistScore,
@@ -8919,6 +8920,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                 const qFinal = getDaAvQuarterFinal(eng, activeQ);
                                 const avgFinal = getDaAvAverageFinal(eng);
                                 const kpiCards = getDaAvQuarterKpiCards(activeQ, qBlock?.metrics || {});
+                                const hasKpiDetail = daAvQuarterHasKpiDetail(qBlock?.metrics);
                                 return (
                                   <div className="space-y-6">
                                     <div>
@@ -8970,16 +8972,23 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                         <p className="text-amber-400/90 text-sm font-bold">
                                           {qBlock?.notes || eng.notes || `No ${activeQ} record for this engineer.`}
                                         </p>
-                                      ) : (
-                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                                          {kpiCards.map((card) => (
-                                            <div key={card.label} className="rounded-2xl border border-white/10 bg-black/40 px-4 py-3">
-                                              <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{card.label}</p>
-                                              <p className="text-lg font-black text-white mt-1 tabular-nums">{formatDaAvKpiValue(card)}</p>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
+                                      ) : !hasKpiDetail ? (
+                                        <p className="text-amber-400/90 text-sm font-bold">
+                                          {activeQ} Final is saved, but point KPIs are missing on this record. Re-upload{' '}
+                                          <span className="text-white">DA_AV_Q1_Q2_Q3_Unified_Review</span> from Admin to load RNPS, REDO, Training, ST Con, MJ %, Complete Repair, Kahoot, HASS, and Repair Volume.
+                                        </p>
+                                      ) : null}
+
+                                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                                        {kpiCards.map((card) => (
+                                          <div key={card.label} className="rounded-2xl border border-white/10 bg-black/40 px-4 py-3">
+                                            <p className="text-[9px] font-black uppercase tracking-widest text-zinc-500">{card.label}</p>
+                                            <p className="text-lg font-black text-white mt-1 tabular-nums">
+                                              {qPresent ? formatDaAvKpiValue(card) : 'N/A'}
+                                            </p>
+                                          </div>
+                                        ))}
+                                      </div>
                                     </div>
                                   </div>
                                 );
@@ -9302,6 +9311,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     const qPresent = Boolean(qBlock?.present);
                     const qFinal = getDaAvQuarterFinal(uEng, activeQ);
                     const kpiCards = getDaAvQuarterKpiCards(activeQ, qBlock?.metrics || {});
+                    const hasKpiDetail = daAvQuarterHasKpiDetail(qBlock?.metrics);
 
                     return (
                       <div className="space-y-8">
@@ -9348,6 +9358,10 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                             {!qPresent ? (
                               <p className="text-amber-400/90 text-sm font-bold text-center md:text-left">
                                 {qBlock?.notes || uEng.notes || `No ${activeQ} record for this engineer.`}
+                              </p>
+                            ) : !hasKpiDetail ? (
+                              <p className="text-amber-400/90 text-sm font-bold text-center md:text-left">
+                                {activeQ} Final is saved, but point KPIs are missing on this record. Re-upload DA_AV_Q1_Q2_Q3_Unified_Review from Admin to load the criteria values.
                               </p>
                             ) : (
                               <p className="text-zinc-400 text-xs text-center md:text-left">
