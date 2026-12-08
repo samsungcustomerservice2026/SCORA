@@ -3902,11 +3902,38 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
   }, [isTcsMode, effectiveHofMonth, engineers, appMode, tcsMxRoleTab, resolveScoreForPeriod]);
 
   // ─── Quarterly: all unique quarter keys, sorted latest-first ─────────────────
+  // Only include quarters that have real results. Empty Q4 placeholders / winners-only
+  // configs for unfinished periods must not appear on the dashboard ladder.
   const allQuarterKeys = useMemo(() => {
+    const quarterBlockHasResults = (block) => {
+      if (!block || typeof block !== 'object') return false;
+      if (block.present === false) return false;
+      const scoreFields = [block.finalResult, block.actualResult, block.generalTotal];
+      if (scoreFields.some((v) => v != null && Number.isFinite(Number(v)))) return true;
+      if (block.present === true) {
+        const metrics = block.metrics || {};
+        return Object.values(metrics).some((v) => v != null && Number.isFinite(Number(v)));
+      }
+      return false;
+    };
+
     const seen = new Set();
-    engineers.forEach(e => {
+    engineers.forEach((e) => {
       const yk = normalizeYearKey(e.year);
       if (!yk) return;
+
+      const quarterMap = e.quarters && typeof e.quarters === 'object' ? e.quarters : null;
+      if (quarterMap) {
+        Object.keys(quarterMap).forEach((qk) => {
+          const q = String(qk || '').toUpperCase();
+          if (!/^Q[1-4]$/.test(q)) return;
+          if (quarterBlockHasResults(quarterMap[qk] || quarterMap[q])) {
+            seen.add(`${q}-${yk}`);
+          }
+        });
+        return; // do not invent extra quarters from stale top-level month/quarter fields
+      }
+
       if (e.month) {
         const q = getQuarter(e.month);
         if (q && /^Q[1-4]$/.test(q)) seen.add(`${q}-${yk}`);
@@ -3914,31 +3941,28 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       let qf = String(e.quarter || '').toUpperCase().replace(/\s/g, '');
       if (/^[1-4]$/.test(qf)) qf = `Q${qf}`;
       if (/^Q[1-4]$/.test(qf)) seen.add(`${qf}-${yk}`);
-      // Unified engineer docs (and any role row with quarters{})
-      Object.keys(e.quarters || {}).forEach((qk) => {
-        const q = String(qk || '').toUpperCase();
-        if (/^Q[1-4]$/.test(q) && e.quarters?.[qk]?.present !== false) {
-          seen.add(`${q}-${yk}`);
-        }
-      });
     });
-    // Manual dashboard winners often exist for a quarter before roster rows are uploaded.
-    // Include those quarters so Receptionists / Galaxy Consultants can navigate to the saved period.
+
+    // Receptionists / Galaxy Consultants may have winners saved before roster rows exist.
+    // Engineers / DA / AV ladders require uploaded results — never surface an unfinished Q4
+    // just because a winners config doc was created early.
     if (isTcsMode) {
       const product = resolveTcsDashboardProduct(appMode) || '';
       const mxRole = appMode === 'TCS_MX' ? tcsMxRoleTab : 'engineers';
-      tcsWinnersConfigs.forEach((cfg) => {
-        if (!product || String(cfg?.product || '').toUpperCase() !== product) return;
-        if (appMode === 'TCS_MX') {
+      const allowWinnersOnlyQuarter = appMode === 'TCS_MX' && mxRole !== 'engineers';
+      if (allowWinnersOnlyQuarter) {
+        tcsWinnersConfigs.forEach((cfg) => {
+          if (!product || String(cfg?.product || '').toUpperCase() !== product) return;
           const cfgRole = String(cfg?.mxRole || 'engineers');
           if (cfgRole !== mxRole) return;
-        }
-        const qk = String(cfg?.quarterKey || '').toUpperCase();
-        if (/^Q[1-4]-\d{4}$/.test(qk) && Array.isArray(cfg?.winners) && cfg.winners.length > 0) {
-          seen.add(qk);
-        }
-      });
+          const qk = String(cfg?.quarterKey || '').toUpperCase();
+          if (/^Q[1-4]-\d{4}$/.test(qk) && Array.isArray(cfg?.winners) && cfg.winners.length > 0) {
+            seen.add(qk);
+          }
+        });
+      }
     }
+
     return [...seen]
       .filter((k) => /^Q[1-4]-\d{4}$/.test(k))
       .sort((a, b) => {
