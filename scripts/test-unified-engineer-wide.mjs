@@ -13,6 +13,8 @@ import {
   getUnifiedQuarterKpiCards,
   flattenQuarterForDisplay,
   listUnifiedQuarterKeys,
+  recomputeUnifiedDerivedScores,
+  pickLatestQuarterWithFinal,
 } from '../src/lib/tcsMxUnifiedExcel.js';
 import * as XLSX from 'xlsx';
 
@@ -92,6 +94,23 @@ const merged = mergeUnifiedMxQuarters(
 assert(merged.conflicts.length === 1, 'historical conflict');
 assert(merged.quarters.Q1.finalResult === 88, 'preserve Q1');
 assert(merged.quarters.Q3.finalResult === 99, 'apply Q3');
+
+const q3Only = recomputeUnifiedDerivedScores({
+  quarters: {
+    Q3: { present: true, finalResult: 92.5, metrics: {} },
+  },
+});
+assert(q3Only.tcsScore === 92.5, 'Q3-only average is Q3 final (not 0)');
+assert(pickLatestQuarterWithFinal(q3Only) === 'Q3', 'latest with final is Q3');
+
+const q12 = recomputeUnifiedDerivedScores({
+  quarters: {
+    Q1: { present: true, finalResult: 80, metrics: {} },
+    Q2: { present: true, finalResult: 100, metrics: {} },
+  },
+});
+assert(Math.abs(q12.tcsScore - 90) < 0.001, 'Q1+Q2 average');
+assert(q12.tcsScore !== 0, 'never coerce to 0');
 
 const wb = buildUnifiedEngineerTemplateWorkbook();
 assert(wb.SheetNames.includes('Engineer_Wide'), 'template wide');
