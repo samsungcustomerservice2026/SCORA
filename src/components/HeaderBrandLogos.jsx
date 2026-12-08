@@ -63,7 +63,7 @@ export default function HeaderBrandLogos({
       onClick={onClick}
       /* Fixed footprint — never changes between Samsung / SCORA */
       className="relative -ml-1 sm:-ml-2 md:-ml-4 h-14 md:h-20 w-[12rem] sm:w-[15rem] md:w-[18rem] shrink-0 overflow-hidden bg-transparent border-0 p-0 text-left cursor-pointer group"
-      aria-label="SCORA home"
+      aria-label="Back to home"
     >
       <AnimatePresence mode="sync" initial={false}>
         {phase === 'samsung' ? (
