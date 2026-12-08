@@ -3920,8 +3920,9 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     });
   }, [isTcsMode, effectiveHofMonth, engineers, appMode, tcsMxRoleTab, resolveScoreForPeriod]);
 
-  // ─── Quarterly: only quarters with real coded engineer results ───────────────
-  // Empty Q4 cells must never appear on MX Engineers (live bug: pill stuck on Q4 · MX).
+  // ─── Quarterly navigator ────────────────────────────────────────────────────
+  // MX Engineers: Q4 is unfinished (empty Excel cells) — hide every Q4-* key until
+  // coded engineers actually have Q4 finals. (cache-bust 2026-12-08-q4hide)
   const allQuarterKeys = useMemo(() => {
     const keys = collectDashboardQuarterKeys(engineers, {
       isTcsMode,
@@ -3932,30 +3933,32 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     });
     if (!(appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers')) return keys;
     return keys.filter((k) => {
-      if (!String(k).toUpperCase().startsWith('Q4-')) return true;
-      const year = String(k).split('-')[1];
-      return engineers.some(
+      const key = String(k || '').toUpperCase();
+      if (!key.startsWith('Q4-')) return true;
+      const year = key.split('-')[1];
+      const hasRealQ4 = engineers.some(
         (e) =>
           hasDashboardEngineerCode(e) &&
           normalizeYearKey(e.year) === year &&
           quarterBlockHasResults(e?.quarters?.Q4 || e?.quarters?.q4),
       );
+      return hasRealQ4;
     });
   }, [engineers, isTcsMode, appMode, tcsMxRoleTab, tcsWinnersConfigs]);
 
   const effectiveQuarterKey = useMemo(() => {
-    const preferred =
+    let preferred =
       selectedQuarterKey && allQuarterKeys.includes(selectedQuarterKey)
         ? selectedQuarterKey
         : allQuarterKeys[0] || null;
-    if (!preferred) return null;
+    // Absolute guard: never show Q4 on MX Engineers when it is not in the allowed key list.
     if (
       appMode === 'TCS_MX' &&
       tcsMxRoleTab === 'engineers' &&
-      String(preferred).toUpperCase().startsWith('Q4-') &&
-      !allQuarterKeys.includes(preferred)
+      preferred &&
+      String(preferred).toUpperCase().startsWith('Q4-')
     ) {
-      return allQuarterKeys[0] || null;
+      preferred = allQuarterKeys.find((k) => !String(k).toUpperCase().startsWith('Q4-')) || null;
     }
     return preferred;
   }, [selectedQuarterKey, allQuarterKeys, appMode, tcsMxRoleTab]);
@@ -4100,8 +4103,25 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
 
   /** TCS quarterly pill: Q1 · MX when product is uniform; otherwise Q1 · 2025 */
   const tcsQuarterPeriodLabel = useMemo(() => {
-    if (!effectiveQuarterKey || !/^Q[1-4]-\d{4}$/.test(effectiveQuarterKey)) return 'No Data';
-    const [q, y] = effectiveQuarterKey.split('-');
+    let key = effectiveQuarterKey;
+    if (
+      appMode === 'TCS_MX' &&
+      tcsMxRoleTab === 'engineers' &&
+      key &&
+      String(key).toUpperCase().startsWith('Q4-')
+    ) {
+      key = allQuarterKeys.find((k) => !String(k).toUpperCase().startsWith('Q4-')) || null;
+    }
+    if (!key || !/^Q[1-4]-\d{4}$/.test(key)) return 'No Data';
+    const [q, y] = key.split('-');
+    // Hard stop: unfinished Q4 must never render on MX Engineers pill.
+    if (appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers' && q === 'Q4') {
+      return allQuarterKeys[0]
+        ? `${String(allQuarterKeys[0]).split('-')[0]} · MX`
+        : 'Q3 · MX';
+    }
+    const dashProduct = resolveTcsDashboardProduct(appMode);
+    if (dashProduct) return `${q} · ${dashProduct}`;
     const prods = new Set();
     engineers.forEach((e) => {
       const yNorm = normalizeYearKey(e.year);
@@ -4115,10 +4135,8 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
       if (p) prods.add(p);
     });
     if (prods.size === 1) return `${q} · ${[...prods][0]}`;
-    const dashProduct = resolveTcsDashboardProduct(appMode);
-    if (dashProduct) return `${q} · ${dashProduct}`;
     return `${q} · ${y}`;
-  }, [effectiveQuarterKey, engineers, appMode]);
+  }, [effectiveQuarterKey, allQuarterKeys, engineers, appMode, tcsMxRoleTab]);
 
   useEffect(() => {
     if (!allQuarterKeys.length) return;
