@@ -122,9 +122,9 @@ import {
 } from '../lib/tcsExcelImport';
 import {
   workbookHasEngineerWide,
-  parseUnifiedEngineerWorkbook,
-  downloadUnifiedEngineerTemplate,
   TCS_MX_UNIFIED_TEMPLATE_FILENAME,
+  TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH,
+  TCS_MX_UNIFIED_TEMPLATE_VERSION,
   TCS_MX_UNIFIED_FORMAT,
   isUnifiedEngineerRecord,
   getUnifiedAverageFinalResult,
@@ -132,10 +132,15 @@ import {
   engineerHasQuarter,
   flattenQuarterForDisplay,
   listPresentQuarters,
+  listUnifiedQuarterKeys,
   monthNameToQuarter,
   QUARTER_END_MONTH,
   getUnifiedQuarterKpiCards,
   formatUnifiedKpiValue,
+  getMxQuarterKpiProfile,
+  mergeUnifiedMxQuarters,
+  validateMxUnifiedWorkbook,
+  normalizeMxEngineerCode,
 } from '../lib/tcsMxUnifiedExcel';
 import {
   workbookHasDaAvQuarterlyResults,
@@ -5452,23 +5457,25 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
     });
   };
 
-  const downloadTcsDivisionTemplate = (division) => {
+  const downloadTcsDivisionTemplate = async (division) => {
     const short =
       division === 'TCS_MX' ? 'MX' : division === 'TCS_DA' ? 'DA' : division === 'TCS_AV' || division === 'TCS_VD' ? 'AV' : 'MX';
     const isDaAvTemplate = division === 'TCS_DA' || division === 'TCS_AV' || division === 'TCS_VD';
 
-    // MX engineers use the redesigned unified workbook (Engineer_Wide + Summary + KPI_Detail).
+    // MX engineers: always download the static Q1–Q4 workbook (not the old generated Q1–Q2 file).
     if (division === 'TCS_MX') {
-      const excelBuffer = downloadUnifiedEngineerTemplate();
-      const data = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8' });
-      const url = window.URL.createObjectURL(data);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = TCS_MX_UNIFIED_TEMPLATE_FILENAME;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      try {
+        const link = document.createElement('a');
+        link.href = `${TCS_MX_UNIFIED_TEMPLATE_PUBLIC_PATH}?v=${encodeURIComponent(TCS_MX_UNIFIED_TEMPLATE_VERSION)}`;
+        link.download = TCS_MX_UNIFIED_TEMPLATE_FILENAME;
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch (err) {
+        console.error(err);
+        message.error('Could not download the MX unified template.');
+      }
       return;
     }
 
@@ -6077,17 +6084,23 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
         }
 
       } else if (uploadMode === 'TCS_MX' && uploadMxRole === 'engineers' && workbookHasEngineerWide(workbook)) {
-        const { records, headerRow, sheetName, quartersFound } = parseUnifiedEngineerWorkbook(workbook, {
+        const validation = validateMxUnifiedWorkbook(workbook, {
           year: String(new Date().getFullYear()),
         });
-        if (headerRow < 0) {
-          message.warning('No Engineer_Wide header row found. Expected columns: Engineer Code, Q1 - …, Q2 - …, Notes.');
+        if (!validation.ok || validation.headerRow < 0) {
+          message.warning(
+            validation.errors?.[0] ||
+              'No Engineer_Wide header row found. Expected MX_Engineer_Performance_Unified_3_Sheets.xlsx (Q1–Q4).',
+          );
           return;
         }
-        if (sheetName) {
-          console.info(`TCS unified import: sheet "${sheetName}" (${records.length} engineers, quarters: ${quartersFound.join(', ') || 'none'})`);
+        if (validation.warnings?.length) {
+          console.warn('TCS MX unified validation warnings:', validation.warnings);
         }
-        uploadedRecords = records.map((eng) => ({
+        console.info(
+          `TCS unified import: sheet "${validation.sheetName}" (${validation.engineerCount} engineers, quarters: ${(validation.quartersFound || []).join(', ') || 'none'}; Q3 finals: ${validation.q3FinalAvailable}/${validation.q3Present})`,
+        );
+        uploadedRecords = (validation.records || []).map((eng) => ({
           ...eng,
           tier: getMxEvaluationTier(eng.engineerEvaluation ?? eng.tcsScore),
         }));
@@ -6203,8 +6216,27 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
             String(e.year) === String(rec.year)
           );
         });
-        const finalRec = existing
-          ? {
+        let finalRec;
+        if (existing) {
+          if (isUnified && !isDaAvUnified) {
+            const { quarters, conflicts } = mergeUnifiedMxQuarters(existing.quarters || {}, rec.quarters || {});
+            if (conflicts.length) {
+              console.warn(`MX historical Final Result preserved for ${normalizeMxEngineerCode(rec.code)}:`, conflicts);
+            }
+            const existingAsc = String(existing.asc || '').trim();
+            const incomingAsc = String(rec.asc || '').trim();
+            finalRec = {
+              ...existing,
+              ...rec,
+              id: existing.id,
+              photoUrl: resolveEngineerPhotoForImport(rec, existing),
+              asc: existingAsc || incomingAsc,
+              ascCode: String(existing.ascCode || '').trim() || rec.ascCode,
+              quarters,
+              format: TCS_MX_UNIFIED_FORMAT,
+            };
+          } else {
+            finalRec = {
               ...existing,
               ...rec,
               id: existing.id,
@@ -6215,8 +6247,11 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     format: isDaAvUnified ? TCS_DA_AV_UNIFIED_FORMAT : TCS_MX_UNIFIED_FORMAT,
                   }
                 : {}),
-            }
-          : { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
+            };
+          }
+        } else {
+          finalRec = { ...rec, photoUrl: resolveEngineerPhotoForImport(rec, null) };
+        }
         if (!groupedUploadSet[targetCol]) groupedUploadSet[targetCol] = [];
         groupedUploadSet[targetCol].push(finalRec);
       }
@@ -7292,7 +7327,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                       <h3 className="text-lg font-black text-white uppercase tracking-tight">{cur.label}{mxRoleLabel ? ` — ${mxRoleLabel}` : ''}</h3>
                       <p className="text-[10px] text-zinc-500 font-medium max-w-2xl">
                         {activeTcs === 'TCS_MX' && tcsMxRoleTab === 'engineers'
-                          ? <>Download <strong className="text-zinc-300">Engineer_Performance_Unified_Format.xlsx</strong>, fill the <strong className="text-zinc-300">Engineer_Wide</strong> sheet, then upload. One document per engineer (quarters live on the doc). <strong className="text-zinc-300">Engineer Code</strong> is the search ID. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
+                          ? <>Download <strong className="text-zinc-300">MX_Engineer_Performance_Unified_3_Sheets.xlsx</strong>, fill the <strong className="text-zinc-300">Engineer_Wide</strong> sheet (Q1–Q4), then upload. One document per engineer (quarters live on the doc). Search by <strong className="text-zinc-300">Engineer Code</strong> to see organized Q1 / Q2 / Q3 / Q4 results. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
                           : activeTcs === 'TCS_DA' || activeTcs === 'TCS_AV'
                             ? <>Download the single-sheet <strong className="text-zinc-300">TCS_DA_AV_KPI_Template</strong> (Engineer Name first, then Code, Partner, ASC, Service Type, Q1/Q2 KPIs), fill rows, then upload. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>
                             : <>Download the template, upload Excel, then manage records in the registry below. <strong className="text-zinc-300">{tcsMxRoleTab === 'receptionists' ? 'GSPN ID' : `${getTcsMxRolePersonLabel(tcsMxRoleTab)} Code`}</strong> is the search ID. Collection: <span className="text-zinc-400 font-mono text-[9px]">{cur.collection}</span>.</>}
@@ -8293,7 +8328,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     <strong className="text-white">Technical Capability System (TCS)</strong> scores engineers on KPIs, DRNPS, and exam performance. Tiers (Bronze → Masters) follow your composite TCS score.
                   </p>
                   <ul className="list-disc pl-5 space-y-2 text-xs">
-                    <li>MX engineers: upload <strong className="text-zinc-200">Engineer_Performance_Unified_Format.xlsx</strong> (sheet <strong className="text-zinc-200">Engineer_Wide</strong>). One Firestore document per engineer with Q1/Q2… blocks; Final Result average drives the tier.</li>
+                    <li>MX engineers: upload <strong className="text-zinc-200">MX_Engineer_Performance_Unified_3_Sheets.xlsx</strong> (sheet <strong className="text-zinc-200">Engineer_Wide</strong>). One Firestore document per engineer with Q1–Q4 blocks; Final Result average drives the tier. Search by Engineer Code to open organized quarter KPIs.</li>
                     <li>DA / AV engineers: upload the single-sheet <strong className="text-zinc-200">TCS_DA_AV_KPI_Template</strong> (Q1 Final / Q2 Final + KPIs). One row per engineer.</li>
                     <li>Use the Excel template column <strong className="text-zinc-200">Engineer Code</strong> as the unique ID engineers type in search.</li>
                     <li>Quarterly views aggregate months within the same calendar quarter; set Quarter / Year / Product (MX, DA, or AV) in the sheet.</li>
@@ -8720,7 +8755,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                       ? 'Choose Q1 or Q2 to view that quarter’s DA/AV KPIs. TCS Rank above is the average of available Final Scores.'
                                       : 'DA/AV criteria from uploaded sheet: SSR, REDO, Chatbot, HASS, Acc Core Parts (VD), Training Attendance, Linkage ratio. Ranking score uses Final Score.')
                                   : isUnifiedEngineerRecord(eng)
-                                    ? 'Choose a quarter to view Engineer_Wide KPIs. Q1 uses SSR / RRR90 / IQC Skip / Core Parts… — Q2 uses LCD-OCTA / PBA / Multi Parts / RRR30 / Maintenance / OQC… Percent cells show 0–100 (e.g. 21.9%). TCS Rank above is the average of available Final Results.'
+                                    ? 'Choose Q1 / Q2 / Q3 / Q4 to view Engineer_Wide KPIs. Q1 uses SSR / RRR90 / IQC Skip / Core Parts… — Q2–Q4 use LCD-OCTA / PBA / Multi Parts / RRR30 / Maintenance / OQC… Percent cells show 0–100 (e.g. 21.9%). TCS Rank above is the average of available Final Results.'
                                     : 'Metrics match the TCS MX template: IQC Skip % (column M), Repair cases (L), Engineer evaluation, DRNPS, Exam, TCS Score. Download the updated template from Admin if needed.'}
                           </p>
                         </div>
@@ -8883,8 +8918,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                             ) : isUnifiedEngineerRecord(eng) ? (
                               (() => {
                                 const presentQs = listPresentQuarters(eng);
-                                const allQs = Object.keys(eng.quarters || {}).sort();
-                                const qKeys = allQs.length ? allQs : ['Q1', 'Q2'];
+                                const qKeys = listUnifiedQuarterKeys(eng);
                                 const activeQ =
                                   (selectedProfileQuarter && qKeys.includes(String(selectedProfileQuarter).split('-')[0].toUpperCase())
                                     ? String(selectedProfileQuarter).split('-')[0].toUpperCase()
@@ -8928,11 +8962,9 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                                     <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/70 p-6 md:p-8 space-y-6">
                                       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 border-b border-white/5 pb-5">
                                         <div>
-                                          <p className="text-[10px] font-black text-emerald-400 uppercase tracking-[0.35em]">{activeQ} evaluation criteria</p>
+                                          <p className="text-[10px] font-black text-emerald-400 uppercase tracking-[0.35em]">{getMxQuarterKpiProfile(activeQ).label}</p>
                                           <p className="text-[9px] text-zinc-500 mt-1 uppercase tracking-widest">
-                                            {activeQ === 'Q1'
-                                              ? 'SSR % · RRR90 % · IQC Skip % · Core Parts · MPU % · DRNPS % · Exam'
-                                              : 'LCD/OCTA % · PBA % · Multi Parts % · IQC Skip % · RRR30 % · Training · DRNPS % · Maintenance % · OQC Fail %'}
+                                            {getMxQuarterKpiProfile(activeQ).blurb}
                                           </p>
                                         </div>
                                         <div className="text-left sm:text-right">
@@ -9049,8 +9081,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   if (!isPqaMode && appMode === 'TCS_MX' && tcsMxRoleTab === 'engineers' && isUnifiedEngineerRecord(selectedEngineer)) {
                     const uEng = selectedEngineer;
                     const presentQs = listPresentQuarters(uEng);
-                    const allQs = Object.keys(uEng.quarters || {}).sort();
-                    const qKeys = allQs.length ? allQs : ['Q1', 'Q2'];
+                    const qKeys = listUnifiedQuarterKeys(uEng);
                     const avgFinal = getUnifiedAverageFinalResult(uEng);
                     const activeQ =
                       (selectedProfileQuarter && qKeys.includes(String(selectedProfileQuarter).split('-')[0].toUpperCase())
@@ -9116,9 +9147,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                               </p>
                             ) : (
                               <p className="text-zinc-400 text-xs text-center md:text-left">
-                                {activeQ === 'Q1'
-                                  ? 'Q1 criteria: SSR, RRR90, IQC Skip, Core Parts, MPU, Training, Bonus, DRNPS, Exam.'
-                                  : 'Q2 criteria: LCD/OCTA, PBA, Multi Parts, IQC Skip, RRR30, Training, DRNPS, Maintenance Mode, OQC.'}
+                                {getMxQuarterKpiProfile(activeQ).blurb}
                               </p>
                             )}
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
