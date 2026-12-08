@@ -123,7 +123,6 @@ import {
 import {
   workbookHasEngineerWide,
   parseUnifiedEngineerWorkbook,
-  downloadUnifiedEngineerTemplate,
   fetchUnifiedEngineerTemplateBuffer,
   TCS_MX_UNIFIED_TEMPLATE_FILENAME,
   TCS_MX_UNIFIED_FORMAT,
