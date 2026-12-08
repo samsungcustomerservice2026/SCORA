@@ -162,7 +162,11 @@ import {
   getDaAvQuarterFinal,
   getDaAvAverageFinal,
 } from '../lib/tcsDaAvUnifiedExcel';
-import { collectDashboardQuarterKeys } from '../lib/tcsDashboardQuarters';
+import {
+  collectDashboardQuarterKeys,
+  legacyRowHasResults,
+  legacyMonthToQuarter,
+} from '../lib/tcsDashboardQuarters';
 import {
   calculateReceptionistScore,
   calculateGalaxyConsultantScore,
@@ -3666,14 +3670,20 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
         });
         return;
       }
-      const key = `${e.month}-${e.year}`;
-      if (!seen.has(key) && e.month && e.year) {
+      // Skip junk legacy rows (e.g. month=November with tcsScore 0, or ASC name in month).
+      if (!legacyRowHasResults(e)) return;
+      if (!legacyMonthToQuarter(e.month)) return;
+      const year = normalizeYearKey(e.year);
+      if (!e.month || !year) return;
+      const key = `${e.month}-${year}`;
+      if (!seen.has(key)) {
         seen.add(key);
-        periods.push({ key, month: e.month, year: e.year });
+        periods.push({ key, month: e.month, year });
       }
     });
     return periods.sort((a, b) => {
-      const ya = parseInt(a.year), yb = parseInt(b.year);
+      const ya = parseInt(a.year, 10);
+      const yb = parseInt(b.year, 10);
       if (ya !== yb) return ya - yb;
       return getMonthIndex(a.month) - getMonthIndex(b.month);
     });

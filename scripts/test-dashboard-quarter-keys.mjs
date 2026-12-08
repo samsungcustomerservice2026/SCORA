@@ -4,6 +4,8 @@
  */
 import {
   quarterBlockHasResults,
+  legacyRowHasResults,
+  legacyMonthToQuarter,
   collectDashboardQuarterKeys,
 } from '../src/lib/tcsDashboardQuarters.js';
 
@@ -81,4 +83,22 @@ const withRealQ4 = collectDashboardQuarterKeys(
 );
 assert(withRealQ4.includes('Q4-2026'), 'real Q4 results must still appear');
 
-console.log(JSON.stringify({ ok: true, engineerKeys, receptionistKeys, withRealQ4 }, null, 2));
+// Live bug: one legacy November row with tcsScore 0 must not force Q4 · MX
+assert(!legacyRowHasResults({ month: 'November', year: '2026', tcsScore: 0, code: 'MAHMOUD' }), 'zero-score legacy');
+assert(legacyMonthToQuarter('November') === 'Q4', 'November → Q4');
+assert(legacyMonthToQuarter('RAYA - Helwan') == null, 'ASC name is not a month');
+assert(legacyRowHasResults({ month: 'March', year: '2026', tcsScore: 95.3 }), 'real legacy score');
+
+const junkLegacyKeys = collectDashboardQuarterKeys(
+  [
+    ...mxDocs,
+    { code: 'MAHMOUD', month: 'November', year: '2026', tcsScore: 0, product: 'MX' },
+    { code: 'SAM-001', month: 'March', year: '2025', tcsScore: 0, product: 'MX' },
+  ],
+  { isTcsMode: true, appMode: 'TCS_MX', product: 'MX', mxRole: 'engineers', winnersConfigs: winnersQ4 },
+);
+assert(!junkLegacyKeys.includes('Q4-2026'), `junk November must not create Q4, got ${junkLegacyKeys.join(',')}`);
+assert(!junkLegacyKeys.includes('Q1-2025'), 'zero-score demo 2025 must not create Q1-2025');
+assert(junkLegacyKeys[0] === 'Q3-2026', `default pill must be Q3, got ${junkLegacyKeys[0]}`);
+
+console.log(JSON.stringify({ ok: true, engineerKeys, receptionistKeys, withRealQ4, junkLegacyKeys }, null, 2));
