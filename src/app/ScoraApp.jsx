@@ -55,7 +55,7 @@ import AdminAccountsPanel, { EMPTY_ADMIN_FORM, SUPER_ADMIN_AUTHORITY } from '../
 import AdminPortalShell from '../components/admin/AdminPortalShell';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { MotionCard, MotionStage, usePortalLaunch } from '../components/transitions/PortalLaunch';
-import { SCORA_CHALLENGE_LOGO_SRC, SCORA_CHALLENGE_PATHS } from '../constants/scoraChallengePaths';
+import { SCORA_CHALLENGE_PATHS } from '../constants/scoraChallengePaths';
 import LogTrafficPanel from '../components/admin/LogTrafficPanel';
 import VisitorEngagementPanel from '../components/admin/VisitorEngagementPanel';
 import HeaderBrandLogos from '../components/HeaderBrandLogos';
@@ -64,6 +64,9 @@ import { buildDailySeries } from '../lib/logAnalyticsHelpers';
 import SamsungProductKbPanel from '../components/admin/SamsungProductKbPanel';
 import TechnicalConsultantsPanel from '../components/admin/TechnicalConsultantsPanel';
 import GoGoQaPanel from '../components/admin/GoGoQaPanel';
+import PortalAppearancePanel from '../components/admin/PortalAppearancePanel';
+import { PortalAppearanceContext, cardFrameStyle, cardImageStyle, cardView, defaultAppearance, usePortalAppearance } from '../lib/portalAppearance';
+import { loadPortalAppearance } from '../services/portalAppearanceService';
 import EmployeeAuthModal from '../components/employee/EmployeeAuthModal';
 import LinkEngineerCodeModal from '../components/employee/LinkEngineerCodeModal';
 import EmployeeDashboard from '../components/employee/EmployeeDashboard';
@@ -1538,16 +1541,15 @@ const Header = ({
   brandReplayKey = 'HOME',
 }) => {
   const { t } = useLanguage();
+  const appearance = usePortalAppearance();
   const showLogo = appMode !== null && !isAdminPortal;
   const isTcs = appMode?.startsWith('TCS');
+  const cornerCard = cardView(appearance, isTcs ? 'tcs' : 'pqa');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuCloseRef = useRef(null);
   const accountMenuRef = useRef(null);
-  const appLogo = useMemo(() => {
-    if (appMode?.startsWith('PQA')) return './pqa_logo.png';
-    return './fawzy-logo.png';
-  }, [appMode]);
-  const slogan = t('header.slogan');
+  const appLogo = cornerCard.src;
+  const slogan = appearance.slogan || t('header.slogan');
 
   function canHover() {
     if (typeof window === 'undefined') return false;
@@ -1588,12 +1590,14 @@ const Header = ({
   }, [accountMenuOpen]);
 
   return (
-    <header className="sticky top-0 z-[100] pl-2 pr-4 py-4 sm:pl-3 sm:pr-6 md:pl-4 md:pr-12 md:py-6 bg-black/95 backdrop-blur-3xl border-b border-white/10 animate-in fade-in slide-in-from-top-4 duration-700 overflow-hidden">
+    <header className="sticky top-0 z-[100] pl-2 pr-4 py-4 sm:pl-3 sm:pr-6 md:pl-4 md:pr-12 md:py-6 backdrop-blur-3xl border-b border-white/10 animate-in fade-in slide-in-from-top-4 duration-700 overflow-hidden" style={{ backgroundColor: appearance.headerBackground }}>
       <div className="max-w-[1400px] mx-auto grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3 md:gap-4 min-h-0">
         <div className="flex items-center relative z-[1] shrink-0">
           <HeaderBrandLogos
             replayKey={brandReplayKey}
             onClick={onLogoClick || onHome}
+            samsungSrc={cardView(appearance, 'headerSamsung').src}
+            scoraStillSrc={cardView(appearance, 'headerScora').src}
           />
         </div>
         <div className="flex justify-center text-center min-w-0 px-1 overflow-hidden pointer-events-none">
@@ -1672,13 +1676,14 @@ const Header = ({
           )}
           {showLogo && (
             <div
-              className={`rounded-2xl overflow-hidden shadow-3xl bg-black transition-all duration-700 hover:scale-105 shrink-0 flex items-center justify-center ${
+              className={`rounded-2xl overflow-hidden shadow-3xl transition-all duration-700 hover:scale-105 shrink-0 flex items-center justify-center border ${
                 isTcs
                   ? 'h-11 w-11 sm:h-12 sm:w-12 md:h-14 md:w-14 border-0'
-                  : 'h-16 w-16 md:h-24 md:w-24 rounded-[1.5rem] md:rounded-[2.2rem] border-2 border-white/10 hover:border-white/40 p-1'
+                  : 'h-16 w-16 md:h-24 md:w-24 rounded-[1.5rem] md:rounded-[2.2rem] border-2 p-1'
               }`}
+              style={cardFrameStyle(cornerCard)}
             >
-              <img src={appLogo} alt="App Logo" className={`h-full w-full object-contain ${isTcs ? 'scale-110' : ''}`} />
+              <img src={appLogo} alt="App Logo" className="h-full w-full" style={cardImageStyle(cornerCard)} />
             </div>
           )}
         </div>
@@ -2170,6 +2175,8 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
   /** Live display settings fetched once; the alerts banner waits for this so OFF is never overridden by the default. */
   const [academySurveySettingsLoaded, setAcademySurveySettingsLoaded] = useState(false);
   const [academySurveySettingsSaving, setAcademySurveySettingsSaving] = useState(false);
+  const [portalAppearance, setPortalAppearance] = useState(defaultAppearance);
+  const portalAppearanceEdited = useRef(false);
   /** User dismissed the floating shortcut for this session only */
   const [showSurveyShortcut, setShowSurveyShortcut] = useState(() => {
     const cached = readCachedAcademySurveySettings();
@@ -3098,6 +3105,16 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     setWinnerHubCodes(nextCodes);
   }, [adminModal, winnersConfigMap, winnerHubQuarterKey, winnerHubProduct, winnerHubMxRole, winnerHubSlotCount]);
 
+  useEffect(() => {
+    let cancelled = false;
+    loadPortalAppearance().then((next) => {
+      if (!cancelled && !portalAppearanceEdited.current) setPortalAppearance(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Scroll to top on every view change
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -3131,6 +3148,7 @@ const PageContent = ({ initialView = null, initialAdminPortal = false } = {}) =>
     return [
       { key: 'data', label: 'Data', show: canAccessModule(currentUser, 'tcs') || canAccessModule(currentUser, 'pqa') },
       { key: 'display', label: 'Display', show: canAccessModule(currentUser, 'display') },
+      { key: 'app-layout', label: 'App layout', show: canAccessModule(currentUser, 'display') },
       { key: 'survey', label: 'Survey', show: canAccessModule(currentUser, 'survey') || canAccessModule(currentUser, 'surveyForms') },
       { key: 'feedback', label: 'Feedback', show: canAccessModule(currentUser, 'feedback') },
       { key: 'scora-challenge', label: 'SCORA Challenge', show: canAccessModule(currentUser, 'quiz') },
@@ -6483,7 +6501,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
   };
 
   if (isLoading) {
-    return <div className="min-h-screen bg-black text-white flex items-center justify-center font-black animate-pulse uppercase tracking-widest">Syncing SCORA...</div>;
+    return <div className="min-h-screen bg-black text-white flex items-center justify-center font-black animate-pulse uppercase tracking-widest">{portalAppearance.bootText || 'Syncing SCORA...'}</div>;
   }
 
   // Never block admin login on Firestore list permissions — Auth is Firebase Auth now.
@@ -6514,8 +6532,20 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
     view === 'SAMSUNG_ACADEMY_SURVEY' ||
     view === 'FEEDBACK';
 
+  const openPortal = (theme, go) => {
+    if (portalAppearance.launchAnimation && theme) launchPortal(theme, go);
+    else go();
+  };
+  const gatewayOrderIndex = (key) => {
+    const index = portalAppearance.gatewayOrder.indexOf(key);
+    return index < 0 ? 0 : index;
+  };
+  const gatewayVisibleCount = ['tcs', 'pqa', 'challenge'].filter((key) => !portalAppearance.gatewayHidden[key]).length;
+  const gatewayCols = gatewayVisibleCount >= 3 ? 'md:grid-cols-3' : gatewayVisibleCount === 2 ? 'md:grid-cols-2' : 'md:grid-cols-1';
+
   return (
-    <div className="mobile-page-shell relative z-[1] min-h-screen bg-black text-white flex flex-col pb-24 selection:bg-blue-600 selection:text-white">
+    <PortalAppearanceContext.Provider value={portalAppearance}>
+    <div className="mobile-page-shell relative z-[1] min-h-screen text-white flex flex-col pb-24 selection:bg-blue-600 selection:text-white" style={{ backgroundColor: portalAppearance.shellBackground }}>
       {portalLaunchOverlay}
       <Header
         onHome={() => {
@@ -6682,59 +6712,66 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   <p className="text-[10px] font-black uppercase tracking-[0.3em] text-yellow-400">{t('gateway.badge')}</p>
                 </div>
                 <h2 className="text-4xl md:text-6xl font-black tracking-tighter text-white uppercase italic">
-                  {t('gateway.titleSelect')} <span className="text-blue-600">{t('gateway.titlePortal')}</span>
+                  {t('gateway.titleSelect')} <span className="text-blue-600" style={portalAppearance.buttonColor ? { color: portalAppearance.buttonColor } : undefined}>{t('gateway.titlePortal')}</span>
                 </h2>
                 <p className="text-zinc-500 text-sm font-medium uppercase tracking-widest max-w-md mx-auto">{t('gateway.subtitle')}</p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-6 lg:gap-10 w-full max-w-6xl px-4">
-                {/* TCS Portal (Engineers) */}
-                <MotionCard index={0}>
+              <div className={`grid grid-cols-1 ${gatewayCols} gap-8 md:gap-6 lg:gap-10 w-full max-w-6xl px-4`}>
+                {!portalAppearance.gatewayHidden.tcs && (
+                <div style={{ order: gatewayOrderIndex('tcs') }}>
+                <MotionCard index={gatewayOrderIndex('tcs')}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('tcs', () => {
                     setPortalRealm('TCS');
                     if (academySurveyPopupEnabled) setShowSurveyShortcut(true);
                     navigateTo('TCS_DIVISION_SELECTION');
-                  }}
+                  })}
                   data-gogo-target="tcs"
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] lg:h-[32rem] rounded-[3.5rem] lg:rounded-[4.5rem] p-8 md:p-10 lg:p-12 flex flex-col items-center justify-center gap-5 md:gap-6 lg:gap-8 overflow-hidden border border-white/10 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-blue-500/40 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-blue-600/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-36 h-36 sm:w-40 sm:h-40 lg:w-48 lg:h-48 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] bg-black border border-blue-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(37,99,235,0.3)] overflow-hidden portal-logo-float flex items-center justify-center">
-                    <img src="/fawzy-logo.png" alt="TCS" className="w-full h-full object-contain scale-[1.06]" />
+                  <div className="w-36 h-36 sm:w-40 sm:h-40 lg:w-48 lg:h-48 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(37,99,235,0.3)] overflow-hidden portal-logo-float flex items-center justify-center" style={cardFrameStyle(cardView(portalAppearance, 'tcs'))}>
+                    <img src={cardView(portalAppearance, 'tcs').src} alt="TCS" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'tcs'))} />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-blue-400 transition-colors">{t('gateway.tcsTitle')}</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.tcsSub')}</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-blue-400 transition-colors">{portalAppearance.gatewayCopy.tcs.title || t('gateway.tcsTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{portalAppearance.gatewayCopy.tcs.subtitle || t('gateway.tcsSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
+                </div>
+                )}
 
-                {/* PQA Portal (Service Center) */}
-                <MotionCard index={1}>
+                {!portalAppearance.gatewayHidden.pqa && (
+                <div style={{ order: gatewayOrderIndex('pqa') }}>
+                <MotionCard index={gatewayOrderIndex('pqa')}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('pqa', () => {
                     setPortalRealm('PQA');
                     navigateTo('PQA_DIVISION_SELECTION');
-                  }}
+                  })}
                   data-gogo-target="pqa"
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] lg:h-[32rem] rounded-[3.5rem] lg:rounded-[4.5rem] p-8 md:p-10 lg:p-12 flex flex-col items-center justify-center gap-5 md:gap-6 lg:gap-8 overflow-hidden border border-white/10 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-yellow-500/40 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-yellow-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-36 h-36 sm:w-40 sm:h-40 lg:w-48 lg:h-48 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] bg-zinc-950 flex items-center justify-center border border-yellow-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(234,179,8,0.3)] overflow-hidden portal-logo-float">
-                    <img src="/pqa_logo.png" alt="PQA" className="w-full h-full object-contain rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem]" />
+                  <div className="w-36 h-36 sm:w-40 sm:h-40 lg:w-48 lg:h-48 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(234,179,8,0.3)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'pqa'))}>
+                    <img src={cardView(portalAppearance, 'pqa').src} alt="PQA" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'pqa'))} />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-yellow-400 transition-colors">{t('gateway.pqaTitle')}</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.pqaSub')}</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-yellow-400 transition-colors">{portalAppearance.gatewayCopy.pqa.title || t('gateway.pqaTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{portalAppearance.gatewayCopy.pqa.subtitle || t('gateway.pqaSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
+                </div>
+                )}
 
-                {/* SCORA Challenge — game PIN join (no portal launch animation) */}
-                <MotionCard index={2}>
+                {!portalAppearance.gatewayHidden.challenge && (
+                <div style={{ order: gatewayOrderIndex('challenge') }}>
+                <MotionCard index={gatewayOrderIndex('challenge')}>
                 <button
                   type="button"
                   onClick={() => {
@@ -6744,19 +6781,22 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] lg:h-[32rem] rounded-[3.5rem] lg:rounded-[4.5rem] p-8 md:p-10 lg:p-12 flex flex-col items-center justify-center gap-5 md:gap-6 lg:gap-8 overflow-hidden border border-white/10 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-orange-500/40 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-orange-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-40 h-40 sm:w-44 sm:h-44 lg:w-52 lg:h-52 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] bg-black border border-orange-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(249,115,22,0.35)] overflow-hidden portal-logo-float flex items-center justify-center p-1.5">
+                  <div className="w-40 h-40 sm:w-44 sm:h-44 lg:w-52 lg:h-52 rounded-[2.5rem] sm:rounded-[3rem] lg:rounded-[3.5rem] border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(249,115,22,0.35)] overflow-hidden portal-logo-float flex items-center justify-center p-1.5" style={cardFrameStyle(cardView(portalAppearance, 'challenge'))}>
                     <img
-                      src={SCORA_CHALLENGE_LOGO_SRC}
+                      src={cardView(portalAppearance, 'challenge').src}
                       alt="SCORA Challenge"
-                      className="h-full w-full scale-110 object-contain"
+                      className="h-full w-full"
+                      style={cardImageStyle(cardView(portalAppearance, 'challenge'))}
                     />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
-                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-orange-400 transition-colors">{t('gateway.challengeTitle')}</h3>
-                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{t('gateway.challengeSub')}</p>
+                    <h3 className="text-2xl lg:text-3xl font-black uppercase tracking-tight text-white group-hover:text-orange-400 transition-colors">{portalAppearance.gatewayCopy.challenge.title || t('gateway.challengeTitle')}</h3>
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-500">{portalAppearance.gatewayCopy.challenge.subtitle || t('gateway.challengeSub')}</p>
                   </div>
                 </button>
                 </MotionCard>
+                </div>
+                )}
               </div>
             </MotionStage>
           )}
@@ -6788,16 +6828,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 <MotionCard index={0}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('tcs_mx', () => {
                     setPortalRealm('TCS');
                     setAppMode('TCS_MX');
                     navigateTo('HOME');
-                  }}
+                  })}
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] rounded-[4rem] p-10 flex flex-col items-center justify-center gap-8 overflow-hidden border border-white/5 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-purple-500/30 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-purple-600/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] bg-zinc-950 flex items-center justify-center border border-purple-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(168,85,247,0.3)] overflow-hidden portal-logo-float">
-                    <img src="/mx_logo.png" alt="MX" className="w-full h-full object-cover" />
+                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(168,85,247,0.3)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'tcsMx'))}>
+                    <img src={cardView(portalAppearance, 'tcsMx').src} alt="MX" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'tcsMx'))} />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
                     <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">{t('tcs.mxTitle')}</h3>
@@ -6809,16 +6849,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 <MotionCard index={1}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('tcs_da', () => {
                     setPortalRealm('TCS');
                     setAppMode('TCS_DA');
                     navigateTo('HOME');
-                  }}
+                  })}
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] rounded-[4rem] p-10 flex flex-col items-center justify-center gap-8 overflow-hidden border border-white/5 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-amber-500/30 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-amber-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] bg-zinc-950 flex items-center justify-center border border-amber-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(245,158,11,0.25)] overflow-hidden portal-logo-float">
-                    <img src="/ce_logo.png" alt="DA" className="w-full h-full object-cover" />
+                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(245,158,11,0.25)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'tcsDa'))}>
+                    <img src={cardView(portalAppearance, 'tcsDa').src} alt="DA" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'tcsDa'))} />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
                     <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-amber-400 transition-colors">{t('tcs.daTitle')}</h3>
@@ -6830,16 +6870,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 <MotionCard index={2}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('tcs_av', () => {
                     setPortalRealm('TCS');
                     setAppMode('TCS_AV');
                     navigateTo('HOME');
-                  }}
+                  })}
                   className="group relative w-full min-h-[22rem] md:min-h-[28rem] rounded-[4rem] p-10 flex flex-col items-center justify-center gap-8 overflow-hidden border border-white/5 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-cyan-500/30 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] bg-[#3d3d3d] flex items-center justify-center border border-cyan-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(6,182,212,0.25)] overflow-hidden portal-logo-float">
-                    <img src="/av_division.png" alt="AV division" className="h-full w-full object-contain object-center bg-[#3d3d3d]" />
+                  <div className="w-48 h-48 md:w-56 md:h-56 rounded-[3rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(6,182,212,0.25)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'tcsAv'))}>
+                    <img src={cardView(portalAppearance, 'tcsAv').src} alt="AV division" className="h-full w-full" style={cardImageStyle(cardView(portalAppearance, 'tcsAv'))} />
                   </div>
                   <div className="text-center space-y-2 relative z-10">
                     <h3 className="text-2xl md:text-3xl font-black uppercase tracking-tight text-white group-hover:text-cyan-400 transition-colors">{t('tcs.avTitle')}</h3>
@@ -6878,16 +6918,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 <MotionCard index={0}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('pqa_mx', () => {
                     setPortalRealm('PQA');
                     setAppMode('PQA_MX');
                     navigateTo('HOME');
-                  }}
+                  })}
                   className="group relative w-full h-[32rem] rounded-[4.5rem] p-12 flex flex-col items-center justify-center gap-10 overflow-hidden border border-white/5 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-purple-500/30 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-purple-600/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-64 h-64 rounded-[3.5rem] bg-zinc-950 flex items-center justify-center border border-purple-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(168,85,247,0.3)] overflow-hidden portal-logo-float">
-                    <img src="/mx_logo.png" alt="MX" className="w-full h-full object-cover" />
+                  <div className="w-64 h-64 rounded-[3.5rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(168,85,247,0.3)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'pqaMx'))}>
+                    <img src={cardView(portalAppearance, 'pqaMx').src} alt="MX" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'pqaMx'))} />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
                     <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-purple-400 transition-colors">{t('pqa.mxTitle')}</h3>
@@ -6899,16 +6939,16 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 <MotionCard index={1}>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openPortal('pqa_ce', () => {
                     setPortalRealm('PQA');
                     setAppMode('PQA_CE');
                     navigateTo('HOME');
-                  }}
+                  })}
                   className="group relative w-full h-[32rem] rounded-[4.5rem] p-12 flex flex-col items-center justify-center gap-10 overflow-hidden border border-white/5 bg-zinc-900/40 hover:bg-zinc-900/80 hover:border-emerald-500/30 transition-colors duration-500 shadow-2xl"
                 >
                   <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <div className="w-64 h-64 rounded-[3.5rem] bg-zinc-950 flex items-center justify-center border border-emerald-500/20 group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(16,185,129,0.3)] overflow-hidden portal-logo-float">
-                    <img src="/ce_logo.png" alt="CE" className="w-full h-full object-cover" />
+                  <div className="w-64 h-64 rounded-[3.5rem] flex items-center justify-center border group-hover:scale-105 transition-transform duration-500 group-hover:shadow-[0_0_60px_rgba(16,185,129,0.3)] overflow-hidden portal-logo-float" style={cardFrameStyle(cardView(portalAppearance, 'pqaCe'))}>
+                    <img src={cardView(portalAppearance, 'pqaCe').src} alt="CE" className="w-full h-full" style={cardImageStyle(cardView(portalAppearance, 'pqaCe'))} />
                   </div>
                   <div className="text-center space-y-3 relative z-10">
                     <h3 className="text-3xl font-black uppercase tracking-tight text-white group-hover:text-emerald-400 transition-colors">{t('pqa.ceTitle')}</h3>
@@ -7553,11 +7593,12 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                 const activeTcs =
                   appMode === 'TCS_DA' ? 'TCS_DA' : appMode === 'TCS_AV' || appMode === 'TCS_VD' ? 'TCS_AV' : 'TCS_MX';
                 const tabDef = {
-                  TCS_MX: { label: 'TCS MX', short: 'MX', collection: colName, border: 'border-purple-500/25', img: '/mx_logo.png', imgClass: 'object-cover' },
-                  TCS_DA: { label: 'TCS DA', short: 'DA', collection: 'tcs_da_engineers', border: 'border-amber-500/25', img: '/ce_logo.png', imgClass: 'object-cover' },
-                  TCS_AV: { label: 'TCS AV', short: 'AV', collection: 'tcs_vd_engineers', border: 'border-cyan-500/25', img: '/av_division.png', imgClass: 'object-contain object-center bg-[#3d3d3d]' },
+                  TCS_MX: { label: 'TCS MX', short: 'MX', collection: colName, border: 'border-purple-500/25', cardKey: 'tcsMx' },
+                  TCS_DA: { label: 'TCS DA', short: 'DA', collection: 'tcs_da_engineers', border: 'border-amber-500/25', cardKey: 'tcsDa' },
+                  TCS_AV: { label: 'TCS AV', short: 'AV', collection: 'tcs_vd_engineers', border: 'border-cyan-500/25', cardKey: 'tcsAv' },
                 };
                 const cur = tabDef[activeTcs];
+                const curCard = cardView(portalAppearance, cur.cardKey);
                 const mxRoleLabel = activeTcs === 'TCS_MX'
                   ? (TCS_MX_ROLE_TABS.find((t) => t.key === tcsMxRoleTab)?.label || 'Engineers')
                   : null;
@@ -7576,8 +7617,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     </div>
                     <div className="rounded-2xl border border-white/10 bg-black/30 p-5 flex flex-col sm:flex-row sm:flex-wrap gap-4 sm:items-center sm:justify-between">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className={`w-14 h-14 rounded-xl overflow-hidden border border-white/10 shrink-0 ${activeTcs === 'TCS_AV' ? 'bg-[#3d3d3d]' : 'bg-black'}`}>
-                          <img src={cur.img} alt="" className={`h-full w-full ${cur.imgClass}`} style={activeTcs === 'TCS_AV' || activeTcs === 'TCS_VD' ? { transform: 'none' } : undefined} />
+                        <div className="w-14 h-14 rounded-xl overflow-hidden border shrink-0" style={cardFrameStyle(curCard)}>
+                          <img src={curCard.src} alt="" className="h-full w-full" style={cardImageStyle(curCard)} />
                         </div>
                         <div className="min-w-0">
                           <p className="text-[10px] font-black uppercase text-zinc-300 tracking-widest">{cur.label}</p>
@@ -8140,6 +8181,17 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                     </div>
                   </div>
                 </div>
+              )}
+
+              {adminPanelTab === 'app-layout' && canAccessModule(currentUser, 'display') && (
+                <PortalAppearancePanel
+                  canEdit={canWriteModule(currentUser, 'display')}
+                  updatedBy={currentUser?.username || 'admin'}
+                  onApplied={(next) => {
+                    portalAppearanceEdited.current = true;
+                    setPortalAppearance(next);
+                  }}
+                />
               )}
 
               {adminPanelTab === 'survey' && (canAccessModule(currentUser, 'survey') || canAccessModule(currentUser, 'surveyForms')) && (
@@ -11509,7 +11561,8 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
       </nav>
       )}
 
-    </div >
+    </div>
+    </PortalAppearanceContext.Provider>
   );
 };
 const Page = ({ initialView = null, initialAdminPortal = false } = {}) => {

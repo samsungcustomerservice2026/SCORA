@@ -5,7 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { getQuizSessionByPin, joinQuizSession } from '../../services/quizService';
 import { QUIZ_PIN_LENGTH } from '../../constants/quiz';
 import { normalizeQuizSettings } from '../../lib/quizSessionHelpers';
-import { SCORA_CHALLENGE_LOGO_SRC, scoraChallengePlayPath } from '../../constants/scoraChallengePaths';
+import { scoraChallengePlayPath } from '../../constants/scoraChallengePaths';
+import { cardFrameStyle, cardImageStyle, cardView, defaultAppearance } from '../../lib/portalAppearance';
+import { loadPortalAppearance } from '../../services/portalAppearanceService';
 
 const NICK_PARTS = ['Swift', 'Blue', 'Mega', 'Super', 'Cosmic', 'Turbo', 'Nova', 'Pixel', 'Flash', 'Star'];
 const NICK_SUFFIX = ['Fox', 'Wolf', 'Hawk', 'Tiger', 'Eagle', 'Ninja', 'Hero', 'Ace', 'Pro', 'King'];
@@ -54,6 +56,17 @@ export default function ScoraChallengeJoinView() {
   const searchParams = useSearchParams();
   const initialLangParam = searchParams.get('lang');
   const [lang, setLang] = useState(initialLangParam === 'ar' ? 'ar' : 'en');
+  const [appearance, setAppearance] = useState(defaultAppearance);
+  useEffect(() => {
+    let cancelled = false;
+    loadPortalAppearance().then((next) => {
+      if (!cancelled) setAppearance(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const challengeLogo = cardView(appearance, 'challenge');
   // Tracks whether the player picked a language themselves (URL param or toggle),
   // so the game's default language only applies when they haven't.
   const [langTouched, setLangTouched] = useState(initialLangParam === 'ar' || initialLangParam === 'en');
@@ -171,11 +184,17 @@ export default function ScoraChallengeJoinView() {
 
       <div className="relative z-10 flex-1 flex flex-col items-center justify-start sm:justify-center px-4 py-10 sm:py-16 overflow-y-auto">
         <div className="text-center mb-10 md:mb-12 space-y-3">
-          <img
-            src={SCORA_CHALLENGE_LOGO_SRC}
-            alt="SCORA Challenge"
-            className="mx-auto h-28 sm:h-36 md:h-44 w-auto max-w-[min(100%,28rem)] object-contain"
-          />
+          <div
+            className="mx-auto h-28 sm:h-36 md:h-44 w-28 sm:w-36 md:w-44 overflow-hidden rounded-3xl border flex items-center justify-center"
+            style={cardFrameStyle(challengeLogo)}
+          >
+            <img
+              src={challengeLogo.src}
+              alt="SCORA Challenge"
+              className="h-full w-full"
+              style={cardImageStyle(challengeLogo)}
+            />
+          </div>
           <h1 className="text-3xl md:text-5xl font-black text-white uppercase tracking-tight">
             {step === 1 ? (lang === 'ar' ? 'انضم للعبة' : 'Join game') : t.nickLabel}
           </h1>

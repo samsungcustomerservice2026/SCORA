@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   Monitor,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
@@ -22,6 +23,7 @@ import {
 const ICON_BY_KEY = {
   data: Database,
   display: Monitor,
+  'app-layout': Palette,
   survey: ClipboardList,
   feedback: MessageSquare,
   'scora-challenge': Trophy,
@@ -34,7 +36,7 @@ const GROUP_META = [
   {
     id: 'ops',
     label: 'Operations',
-    keys: ['data', 'display'],
+    keys: ['data', 'display', 'app-layout'],
   },
   {
     id: 'voice',

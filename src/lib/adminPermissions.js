@@ -40,7 +40,7 @@ export const MODULE_LABELS = {
 export const MODULE_HINTS = {
   tcs: 'Read: view & export. Write: import and edit records.',
   pqa: 'Read: view & export. Write: import and edit records.',
-  display: 'Read: public links & QR codes. Write: turn popups and banners on/off.',
+  display: 'Read: public links and QR codes. Write: popups, banners, and App layout (logos, sizes, colors).',
   survey: 'Read: analytics & Excel export.',
   surveyForms: 'Read: see surveys. Write: add, edit, delete and pick the displayed survey.',
   feedback: 'Read: responses & export.',

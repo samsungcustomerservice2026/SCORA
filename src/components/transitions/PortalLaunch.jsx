@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LAUNCH_DURATION_MS, PortalLaunchScene } from '../portal/PortalLaunchScenes';
+import { cardView, usePortalAppearance } from '../../lib/portalAppearance';
 
 export const PORTAL_LAUNCH_THEMES = {
   tcs: {
@@ -76,6 +77,7 @@ export const PORTAL_LAUNCH_THEMES = {
  */
 export function PortalLaunchOverlay({ event, onComplete }) {
   const reduce = useReducedMotion();
+  const pqaLogo = cardView(usePortalAppearance(), 'pqa');
   const theme = event ? PORTAL_LAUNCH_THEMES[event.theme] || PORTAL_LAUNCH_THEMES.tcs : null;
   const sceneMs = theme ? (LAUNCH_DURATION_MS[theme.mark] || 2000) : 2000;
   const blend = theme?.backdrop === 'blend';
@@ -141,7 +143,12 @@ export function PortalLaunchOverlay({ event, onComplete }) {
           )}
 
           <div className="relative z-[1] flex flex-col items-center gap-6 px-4">
-            <PortalLaunchScene mark={theme.mark} reduce={reduce} />
+            <PortalLaunchScene
+              mark={theme.mark}
+              reduce={reduce}
+              pqaLogoSrc={pqaLogo.src}
+              pqaCustomLogo={pqaLogo.custom}
+            />
 
             <motion.div
               className="text-center"

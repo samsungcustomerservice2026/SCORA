@@ -409,11 +409,21 @@ function PqaTrophySvg({ className }) {
 }
 
 /** PQA seal stays steady; trophy itself celebrates (shake/lift), then vanishes */
-export function LaunchPqaScene({ reduce }) {
+export function LaunchPqaScene({ reduce, logoSrc = '/pqa_logo.png', customLogo = false }) {
+  if (customLogo) {
+    return (
+      <img
+        src={logoSrc}
+        alt=""
+        className="w-56 h-56 sm:w-72 sm:h-72 object-contain drop-shadow-[0_0_28px_rgba(234,179,8,0.5)]"
+        draggable={false}
+      />
+    );
+  }
   if (reduce) {
     return (
       <img
-        src="/pqa_logo.png"
+        src={logoSrc}
         alt=""
         className="w-56 h-56 sm:w-72 sm:h-72 object-contain drop-shadow-[0_0_28px_rgba(234,179,8,0.5)]"
         draggable={false}
@@ -425,7 +435,7 @@ export function LaunchPqaScene({ reduce }) {
     <div className="relative w-56 h-56 sm:w-72 sm:h-72 flex items-center justify-center">
       {/* Steady medal / seal */}
       <motion.img
-        src="/pqa_logo.png"
+        src={logoSrc}
         alt=""
         draggable={false}
         className="absolute inset-0 m-auto w-full h-full object-contain drop-shadow-[0_0_28px_rgba(234,179,8,0.45)]"
@@ -493,7 +503,7 @@ export function LaunchPqaScene({ reduce }) {
   );
 }
 
-export function PortalLaunchScene({ mark, reduce }) {
+export function PortalLaunchScene({ mark, reduce, pqaLogoSrc = '/pqa_logo.png', pqaCustomLogo = false }) {
   const reduced = useReducedMotion() || reduce;
   switch (mark) {
     case 'mobile':
@@ -505,7 +515,7 @@ export function PortalLaunchScene({ mark, reduce }) {
     case 'tcs':
       return <LaunchTcsScene reduce={reduced} />;
     case 'pqa':
-      return <LaunchPqaScene reduce={reduced} />;
+      return <LaunchPqaScene reduce={reduced} logoSrc={pqaLogoSrc} customLogo={pqaCustomLogo} />;
     default:
       return null;
   }

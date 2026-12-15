@@ -16,6 +16,8 @@ const SCORA_HOLD_MS = 10_000;
 export default function HeaderBrandLogos({
   onClick,
   replayKey = 'default',
+  samsungSrc = './sam_logo.png',
+  scoraStillSrc = SCORA_FALLBACK_SRC,
 }) {
   const reduce = useReducedMotion();
   const videoRef = useRef(null);
@@ -69,7 +71,7 @@ export default function HeaderBrandLogos({
         {phase === 'samsung' ? (
           <motion.img
             key={`samsung-${playId}`}
-            src="./sam_logo.png"
+            src={samsungSrc}
             alt="Samsung"
             initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -82,7 +84,7 @@ export default function HeaderBrandLogos({
         ) : useFallback ? (
           <motion.img
             key={`scora-fallback-${playId}`}
-            src={SCORA_FALLBACK_SRC}
+            src={scoraStillSrc}
             alt="SCORA"
             initial={reduce ? { opacity: 1 } : { opacity: 0 }}
             animate={{ opacity: 1 }}

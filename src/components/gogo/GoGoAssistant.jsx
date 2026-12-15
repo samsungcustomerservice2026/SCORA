@@ -57,6 +57,7 @@ import {
 } from '../../services/gogoService';
 import { findGoGoProduct, getGsmArenaConfirmReply, isGsmArenaSourceQuestion } from '../../lib/gogoSamsungProducts';
 import { assistantDisplayName } from '../../lib/gogoIdentity';
+import { usePortalAppearance } from '../../lib/portalAppearance';
 import {
   listAnnouncements,
   listProgressForUser,
@@ -628,6 +629,7 @@ export default function GoGoAssistant({
     };
   }, [currentView, placeSpotlightOnTarget]);
 
+  const appearance = usePortalAppearance();
   const rtl = lang === 'ar';
   const labels = GOGO_CHIP_LABELS[lang] || GOGO_CHIP_LABELS.en;
 
@@ -654,8 +656,9 @@ export default function GoGoAssistant({
       return SPRITE_BY_POSE[pose] || SPRITE_FALLBACK;
     }
     if (speaking) return SPRITE_BY_POSE.speak;
+    if (appearance.gogoImageUrl && (pose === 'idle' || !pose)) return appearance.gogoImageUrl;
     return SPRITE_BY_POSE[pose] || SPRITE_FALLBACK;
-  }, [listening, speaking, pose, busy]);
+  }, [appearance.gogoImageUrl, listening, speaking, pose, busy]);
 
   const showThinkCue = listening || pose === 'think' || busy || pose === 'typing';
   const showSpeakCue = speaking && !listening && pose !== 'point' && pose !== 'empathetic';
