@@ -5,7 +5,7 @@ import PwaBoot from "../components/pwa/PwaBoot";
 import { GOGO_BOOT_ERROR_GUARD } from "../lib/gogoBootErrorGuard";
 import "./globals.css";
 
-/** Force LTR + preferred lang before paint so Arabic OS/browser cannot flip the shell. */
+/** Apply stored language and matching direction before paint. English is LTR; Arabic is RTL. */
 const SCORA_LANG_BOOT = `
 (function(){
   try {
@@ -14,8 +14,9 @@ const SCORA_LANG_BOOT = `
       var stored = localStorage.getItem('scora_lang');
       if (stored === 'ar') lang = 'ar';
     } catch (_) {}
+    var dir = lang === 'ar' ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
-    document.documentElement.dir = 'ltr';
+    document.documentElement.dir = dir;
   } catch (_) {}
 })();
 `;

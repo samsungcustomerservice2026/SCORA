@@ -11,15 +11,16 @@ const LanguageContext = createContext({
   lang: 'en',
   setLang: () => {},
   t: (key) => key,
+  dir: 'ltr',
 });
 
 function applyDocumentLang(lang) {
   if (typeof document === 'undefined') return;
   const next = normalizeLang(lang);
+  const dir = next === 'ar' ? 'rtl' : 'ltr';
   document.documentElement.lang = next;
-  // Always LTR — never let Arabic OS/browser flip the shell.
-  document.documentElement.dir = 'ltr';
-  if (document.body) document.body.dir = 'ltr';
+  document.documentElement.dir = dir;
+  if (document.body) document.body.dir = dir;
 }
 
 function readStoredLang() {
@@ -51,9 +52,10 @@ export function LanguageProvider({ children }) {
     }
   }, []);
 
-  const t = useCallback((key) => translate(lang, key), [lang]);
+  const t = useCallback((key, vars) => translate(lang, key, vars), [lang]);
+  const dir = lang === 'ar' ? 'rtl' : 'ltr';
 
-  const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t]);
+  const value = useMemo(() => ({ lang, setLang, t, dir }), [lang, setLang, t, dir]);
 
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }

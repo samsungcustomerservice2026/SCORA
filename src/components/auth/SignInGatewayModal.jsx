@@ -9,11 +9,11 @@ import { useLanguage } from '../../lib/i18n/LanguageContext';
  * Admin keeps the dedicated /admin login; staff opens the employee auth modal.
  */
 export default function SignInGatewayModal({ open, onClose, onChooseStaff, onChooseAdmin }) {
-  const { t } = useLanguage();
+  const { t, dir } = useLanguage();
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[180] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+    <div className="fixed inset-0 z-[180] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md" dir={dir}>
       <div
         role="dialog"
         aria-modal="true"
@@ -23,13 +23,13 @@ export default function SignInGatewayModal({ open, onClose, onChooseStaff, onCho
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 p-2 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
+          className="absolute top-4 end-4 p-2 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
           aria-label={t('signin.close')}
         >
           <X className="w-4 h-4" />
         </button>
 
-        <div className="space-y-2 pr-10">
+        <div className="space-y-2 pe-10">
           <p className="text-[10px] font-black uppercase tracking-[0.35em] text-cyan-400">{t('signin.eyebrow')}</p>
           <h2 id="signin-gateway-title" className="text-2xl font-black text-white tracking-tight">
             {t('signin.title')}
@@ -41,7 +41,7 @@ export default function SignInGatewayModal({ open, onClose, onChooseStaff, onCho
           <button
             type="button"
             onClick={() => onChooseStaff?.()}
-            className="group text-left rounded-2xl border border-white/10 bg-zinc-900/80 p-5 hover:border-cyan-500/50 hover:bg-zinc-900 transition-all space-y-3"
+            className="group text-start rounded-2xl border border-white/10 bg-zinc-900/80 p-5 hover:border-cyan-500/50 hover:bg-zinc-900 transition-all space-y-3"
           >
             <div className="w-11 h-11 rounded-xl bg-cyan-600/20 border border-cyan-500/30 flex items-center justify-center text-cyan-300 group-hover:bg-cyan-600/30">
               <UserRound className="w-5 h-5" />
@@ -55,7 +55,7 @@ export default function SignInGatewayModal({ open, onClose, onChooseStaff, onCho
           <button
             type="button"
             onClick={() => onChooseAdmin?.()}
-            className="group text-left rounded-2xl border border-amber-500/25 bg-amber-500/5 p-5 hover:border-amber-400/60 hover:bg-amber-500/10 transition-all space-y-3"
+            className="group text-start rounded-2xl border border-amber-500/25 bg-amber-500/5 p-5 hover:border-amber-400/60 hover:bg-amber-500/10 transition-all space-y-3"
           >
             <div className="w-11 h-11 rounded-xl bg-amber-600/20 border border-amber-500/30 flex items-center justify-center text-amber-300 group-hover:bg-amber-600/30">
               <Shield className="w-5 h-5" />

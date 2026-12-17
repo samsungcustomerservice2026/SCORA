@@ -18,7 +18,8 @@ import {
   listProgressForUser,
   listPublishedConsultants,
 } from '../../services/consultantService';
-import { consultantMatchesProductLine } from '../../lib/consultants/constants';
+import { consultantMatchesProductLine, staffRoleRequiresEngineerCode } from '../../lib/consultants/constants';
+import { useLanguage } from '../../lib/i18n/LanguageContext';
 
 function statusOf(progress) {
   // A prior pass always wins — stale currentAttempt must not keep it in Pending.
@@ -29,50 +30,52 @@ function statusOf(progress) {
   return 'pending';
 }
 
-function statusBadge(result) {
+function statusBadge(result, t) {
   if (result === 'passed') {
     return (
       <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-emerald-400">
-        <CheckCircle2 className="w-3 h-3" /> Passed
+        <CheckCircle2 className="w-3 h-3" /> {t('profile.passedBadge')}
       </span>
     );
   }
   if (result === 'failed') {
     return (
       <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-red-400">
-        <XCircle className="w-3 h-3" /> Failed — retry
+        <XCircle className="w-3 h-3" /> {t('profile.failedBadge')}
       </span>
     );
   }
   if (result === 'in_progress') {
     return (
       <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-amber-400">
-        <Clock className="w-3 h-3" /> In progress
+        <Clock className="w-3 h-3" /> {t('profile.progressBadge')}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-zinc-500">
-      <Hourglass className="w-3 h-3" /> Pending
+      <Hourglass className="w-3 h-3" /> {t('profile.pendingBadge')}
     </span>
   );
 }
 
-function CourseCard({ consultant, result, onOpen }) {
+function CourseCard({ consultant, result, onOpen, t, lang }) {
+  const title = lang === 'ar' ? (consultant.title_ar || consultant.title_en) : consultant.title_en;
+  const summary = lang === 'ar' ? (consultant.summary_ar || consultant.summary_en) : consultant.summary_en;
   return (
     <button
       type="button"
       onClick={() => onOpen?.(consultant.id)}
-      className="w-full text-left rounded-[1.5rem] border border-white/10 bg-zinc-950/50 p-4 hover:border-cyan-500/30 transition-colors"
+      className="w-full text-start rounded-[1.5rem] border border-white/10 bg-zinc-950/50 p-4 hover:border-cyan-500/30 transition-colors"
     >
       <div className="flex flex-wrap items-center gap-2 justify-between">
-        <h3 className="text-sm font-black text-white">{consultant.title_en}</h3>
-        {statusBadge(result)}
+        <h3 className="text-sm font-black text-white">{title}</h3>
+        {statusBadge(result, t)}
       </div>
-      <p className="text-[11px] text-zinc-500 mt-1 line-clamp-2">{consultant.summary_en}</p>
+      <p className="text-[11px] text-zinc-500 mt-1 line-clamp-2">{summary}</p>
       <p className="text-[10px] text-zinc-600 mt-2">
-        Required time {Math.ceil((consultant.minDwellSeconds || 300) / 60)} min
-        {consultant.mustComplete ? ' · Mandatory' : ''}
+        {t('profile.minutes', { count: Math.ceil((consultant.minDwellSeconds || 300) / 60) })}
+        {consultant.mustComplete ? ` · ${t('profile.mandatory')}` : ''}
       </p>
     </button>
   );
@@ -86,6 +89,8 @@ export default function EmployeeDashboard({
   onBack,
   initialTab = 'pending',
 }) {
+  const { t, lang, dir } = useLanguage();
+  const needsCode = staffRoleRequiresEngineerCode(profile?.staffRole);
   const [tab, setTab] = useState(initialTab);
   const [consultants, setConsultants] = useState([]);
   const [progress, setProgress] = useState([]);
@@ -111,7 +116,7 @@ export default function EmployeeDashboard({
         ),
       );
     } catch (err) {
-      setMessage(err?.message || 'Failed to load knowledge');
+      setMessage(err?.message || t('profile.loadFailed'));
     } finally {
       setBusy(false);
     }
@@ -152,30 +157,30 @@ export default function EmployeeDashboard({
     e.preventDefault();
     const code = String(engineerCode || '').trim();
     if (!code) {
-      setMessage('Enter your engineer code');
+      setMessage(needsCode ? t('profile.needCode') : t('profile.needGspn'));
       return;
     }
     onSearchEngineer?.(code);
   }
 
   const tabs = [
-    { key: 'pending', label: 'Pending', icon: Hourglass, count: pendingCourses.length },
-    { key: 'passed', label: 'Passed', icon: CheckCircle2, count: passedCourses.length },
-    { key: 'search', label: 'Search KPIs', icon: Search },
-    { key: 'account', label: 'Account', icon: User },
+    { key: 'pending', label: t('profile.pending'), icon: Hourglass, count: pendingCourses.length },
+    { key: 'passed', label: t('profile.passed'), icon: CheckCircle2, count: passedCourses.length },
+    { key: 'search', label: t('profile.search'), icon: Search },
+    { key: 'account', label: t('profile.account'), icon: User },
   ];
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
+    <div className="space-y-6 animate-in fade-in duration-500" dir={dir}>
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={onBack}
           className="text-[10px] font-black uppercase tracking-widest text-zinc-500 hover:text-white"
         >
-          ← Back
+          {dir === 'rtl' ? '→' : '←'} {t('profile.back')}
         </button>
-        <h2 className="text-xl font-black text-white uppercase tracking-tight">My Profile</h2>
+        <h2 className="text-xl font-black text-white uppercase tracking-tight">{t('profile.title')}</h2>
       </div>
 
       <div className="rounded-[1.75rem] border border-white/10 bg-zinc-900/50 p-5 flex flex-wrap gap-4 items-center">
@@ -194,16 +199,16 @@ export default function EmployeeDashboard({
       {incompleteMandatory.length > 0 && tab !== 'passed' && (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
           <p className="text-[10px] font-black uppercase tracking-widest text-amber-300 flex items-center gap-2">
-            <Megaphone className="w-3.5 h-3.5" /> Required technical consultants
+            <Megaphone className="w-3.5 h-3.5" /> {t('profile.required')}
           </p>
           {incompleteMandatory.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => onOpenConsultant?.(a.consultantId)}
-              className="block w-full text-left text-sm text-white hover:text-amber-200"
+              className="block w-full text-start text-sm text-white hover:text-amber-200"
             >
-              {a.title_en}
+              {lang === 'ar' ? (a.title_ar || a.title_en) : a.title_en}
             </button>
           ))}
         </div>
@@ -231,17 +236,17 @@ export default function EmployeeDashboard({
       </div>
 
       {message && <p className="text-xs text-zinc-400">{message}</p>}
-      {busy && <p className="text-xs text-zinc-500">Loading…</p>}
+      {busy && <p className="text-xs text-zinc-500">{t('profile.loading')}</p>}
 
       {tab === 'pending' && (
         <div className="space-y-3">
           <p className="text-[11px] text-zinc-500 flex items-center gap-2">
             <BookOpen className="w-3.5 h-3.5" />
-            Knowledge not completed yet (pending, in progress, or failed — rejoin to pass).
+            {t('profile.pendingHint')}
           </p>
           {pendingCourses.length === 0 && !busy && (
             <p className="text-sm text-emerald-400/90 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" /> No pending knowledge — you are up to date.
+              <CheckCircle2 className="w-4 h-4" /> {t('profile.noPending')}
             </p>
           )}
           {pendingCourses.map((c) => (
@@ -250,6 +255,8 @@ export default function EmployeeDashboard({
               consultant={c}
               result={statusOf(progressById[c.id])}
               onOpen={onOpenConsultant}
+              t={t}
+              lang={lang}
             />
           ))}
         </div>
@@ -259,10 +266,10 @@ export default function EmployeeDashboard({
         <div className="space-y-3">
           <p className="text-[11px] text-zinc-500 flex items-center gap-2">
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Knowledge you have completed successfully.
+            {t('profile.passedHint')}
           </p>
           {passedCourses.length === 0 && !busy && (
-            <p className="text-sm text-zinc-500">No passed courses yet. Open Pending to start.</p>
+            <p className="text-sm text-zinc-500">{t('profile.noPassed')}</p>
           )}
           {passedCourses.map((c) => (
             <CourseCard
@@ -270,6 +277,8 @@ export default function EmployeeDashboard({
               consultant={c}
               result="passed"
               onOpen={onOpenConsultant}
+              t={t}
+              lang={lang}
             />
           ))}
         </div>
@@ -278,19 +287,19 @@ export default function EmployeeDashboard({
       {tab === 'search' && (
         <form onSubmit={submitSearch} className="rounded-[1.5rem] border border-white/10 bg-zinc-950/50 p-5 space-y-3">
           <p className="text-xs text-zinc-400">
-            Enter your engineer code to open Search and view your KPIs (same as the public Search tab).
+            {needsCode ? t('profile.searchHint') : t('profile.searchFrontHint')}
           </p>
           <input
             value={engineerCode}
             onChange={(e) => setEngineerCode(e.target.value)}
-            placeholder="Engineer code"
+            placeholder={needsCode ? t('auth.engineerCode') : t('auth.gspn')}
             className="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-3 text-sm text-white"
           />
           <button
             type="submit"
             className="w-full py-3 rounded-xl bg-blue-600 text-white text-[11px] font-black uppercase tracking-widest"
           >
-            Open KPIs
+            {t('profile.openKpis')}
           </button>
         </form>
       )}
@@ -299,24 +308,24 @@ export default function EmployeeDashboard({
         <div className="relative z-20 rounded-[1.5rem] border border-white/10 bg-zinc-950/50 p-5 space-y-4">
           <div className="space-y-2 text-sm text-zinc-300">
             <p>
-              <span className="text-zinc-500">GSPN:</span> {profile?.gspnId}
+              <span className="text-zinc-500">{t('profile.gspn')}:</span> {profile?.gspnId}
             </p>
             <p>
-              <span className="text-zinc-500">Email:</span> {profile?.email}
+              <span className="text-zinc-500">{t('profile.email')}:</span> {profile?.email}
             </p>
             <p>
-              <span className="text-zinc-500">Phone:</span> {profile?.phone}
+              <span className="text-zinc-500">{t('profile.phone')}:</span> {profile?.phone}
             </p>
             <p>
-              <span className="text-zinc-500">Status:</span> {profile?.status}
+              <span className="text-zinc-500">{t('profile.status')}:</span> {profile?.status}
             </p>
             {!incompleteMandatory.length ? (
               <p className="text-emerald-400 text-xs pt-2 flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5" /> No pending mandatory consultants
+                <CheckCircle2 className="w-3.5 h-3.5" /> {t('profile.noMandatory')}
               </p>
             ) : (
               <p className="text-amber-400 text-xs pt-2 flex items-center gap-2">
-                <AlertTriangle className="w-3.5 h-3.5" /> {incompleteMandatory.length} mandatory item(s) remaining
+                <AlertTriangle className="w-3.5 h-3.5" /> {t('profile.mandatoryLeft', { count: incompleteMandatory.length })}
               </p>
             )}
           </div>
@@ -325,7 +334,7 @@ export default function EmployeeDashboard({
             onClick={() => void onSignOut?.()}
             className="relative z-20 w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-zinc-900 border border-red-500/30 text-red-400 text-[11px] font-black uppercase tracking-widest hover:bg-red-500/10 cursor-pointer"
           >
-            <LogOut className="w-4 h-4" /> Sign out
+            <LogOut className="w-4 h-4" /> {t('profile.signOut')}
           </button>
         </div>
       )}

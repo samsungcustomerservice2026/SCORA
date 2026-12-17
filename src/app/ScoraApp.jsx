@@ -7301,13 +7301,15 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                   </div>
 
                   <div className="space-y-4 relative z-10">
-                    <h3 className="text-[10px] font-black text-blue-500 uppercase tracking-[0.4em]">Credential Verification</h3>
+                    <h3 className="text-[10px] font-black text-blue-500 uppercase tracking-[0.4em]">{t('search.title')}</h3>
                     <p className="text-zinc-400 text-xs font-medium uppercase tracking-widest">
                       {searchIsPqaContext
-                        ? 'Enter your service center code below'
-                        : appMode === 'TCS_MX' && tcsMxRoleTab !== 'engineers'
-                          ? `Enter your ${tcsMxPersonLabel.toLowerCase()} code below`
-                          : 'Enter your engineer code below (Excel column “Engineer Code”) — not SBA ID'}
+                        ? t('search.center')
+                        : appMode === 'TCS_MX' && tcsMxRoleTab === 'receptionists'
+                          ? t('search.gspn')
+                          : appMode === 'TCS_MX' && tcsMxRoleTab !== 'engineers'
+                            ? t('search.consultant')
+                            : t('search.engineer')}
                     </p>
                   </div>
 
@@ -7341,7 +7343,7 @@ Do you want to UPDATE the existing record? Click OK to update, or Cancel to abor
                       type="submit"
                       className="w-full bg-white text-black py-6 md:py-8 rounded-3xl font-black text-sm uppercase tracking-[0.4em] hover:bg-zinc-200 transition-all active:scale-[0.98] shadow-2xl"
                     >
-                      Search
+                      {t('search.action')}
                     </button>
                   </form>
 

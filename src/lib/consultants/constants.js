@@ -28,7 +28,7 @@ export const EMPLOYEE_PRODUCT_LINE_LABELS = Object.freeze({
   ce: 'CE (DA & AV)',
 });
 
-/** Staff portal role — bound once with engineer code at signup / link. */
+/** Staff portal role — bound once at signup / link. Engineers also bind a roster code. */
 export const EMPLOYEE_STAFF_ROLE = Object.freeze({
   ENGINEER: 'engineer',
   FRONT_DESK: 'front_desk',
@@ -38,6 +38,11 @@ export const EMPLOYEE_STAFF_ROLE_LABELS = Object.freeze({
   engineer: 'Engineer',
   front_desk: 'Front desk',
 });
+
+/** Only maintenance engineers have an engineer code. Front desk signs up with GSPN. */
+export function staffRoleRequiresEngineerCode(role) {
+  return String(role || '').trim().toLowerCase() === EMPLOYEE_STAFF_ROLE.ENGINEER;
+}
 
 /** Whether a published consultant should appear for this employee product line. */
 export function consultantMatchesProductLine(consultant, productLine) {

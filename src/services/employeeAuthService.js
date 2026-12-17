@@ -19,6 +19,7 @@ import {
   EMPLOYEE_STATUS,
   EMPLOYEE_PRODUCT_LINE,
   EMPLOYEE_STAFF_ROLE,
+  staffRoleRequiresEngineerCode,
 } from '../lib/consultants/constants';
 import { createEmptyEmployeeProfile } from '../lib/consultants/schema';
 
@@ -200,7 +201,10 @@ export async function getEmployeeProfile(uid) {
 /** True when a logged-in employee still needs the one-time code bind. */
 export function employeeNeedsCodeLink(profile) {
   if (!profile?.uid) return false;
-  return !normalizeEngineerCode(profile.engineerCode) || !normalizeStaffRole(profile.staffRole);
+  const role = normalizeStaffRole(profile.staffRole);
+  if (!role) return true;
+  if (!staffRoleRequiresEngineerCode(role)) return false;
+  return !normalizeEngineerCode(profile.engineerCode);
 }
 
 /**
@@ -220,7 +224,7 @@ export async function resolveEmailFromLoginId(loginId) {
   const codeSnap = await getDoc(doc(db, INDEX, indexKeyForCode(code)));
   if (codeSnap.exists() && codeSnap.data()?.email) return normalizeEmail(codeSnap.data().email);
 
-  throw new Error('Account not found. Use your email, GSPN, or engineer code — or sign up first.');
+  throw new Error('Account not found. Use your email or GSPN — engineers can also use their engineer code. Or sign up first.');
 }
 
 async function writeProfileIndexes(profile) {
@@ -248,10 +252,14 @@ async function writeProfileIndexes(profile) {
   }
 }
 
-async function assertCodeBindable({ engineerCode, staffRole, productLine, excludeUid } = {}) {
-  const code = normalizeEngineerCode(engineerCode);
+async function assertStaffBindable({ engineerCode, staffRole, productLine, excludeUid } = {}) {
   const role = normalizeStaffRole(staffRole);
   if (!role) throw new Error('Select a role: Engineer or Front desk.');
+  if (!staffRoleRequiresEngineerCode(role)) {
+    return { code: '', role, roster: { found: false, name: '', collection: '', id: '' } };
+  }
+
+  const code = normalizeEngineerCode(engineerCode);
   if (!code) throw new Error('Engineer code is required.');
 
   const avail = await checkEmployeeAvailability({ engineerCode: code });
@@ -299,7 +307,7 @@ export async function signUpEmployee({
 
   let bind;
   try {
-    bind = await assertCodeBindable({ engineerCode, staffRole, productLine: line });
+    bind = await assertStaffBindable({ engineerCode, staffRole, productLine: line });
   } catch (err) {
     if (/permission|insufficient/i.test(String(err?.message || err?.code || ''))) {
       throw new Error(
@@ -317,7 +325,7 @@ export async function signUpEmployee({
     });
     if (avail.gspnTaken) throw new Error('This GSPN account is already registered. Please log in.');
     if (avail.emailTaken) throw new Error('This email is already registered. Please log in.');
-    if (avail.codeTaken) throw new Error('This engineer code is already linked to another account.');
+    if (bind.code && avail.codeTaken) throw new Error('This engineer code is already linked to another account.');
   } catch (err) {
     if (/already registered|already linked/i.test(String(err?.message || ''))) throw err;
     if (!/permission|insufficient/i.test(String(err?.message || err?.code || ''))) throw mapAuthError(err);
@@ -374,7 +382,7 @@ export async function linkEmployeeEngineerCode({ staffRole, engineerCode, produc
 
   const existing = await getEmployeeProfile(uid);
   if (!existing) throw new Error('Employee profile missing. Contact an administrator.');
-  if (normalizeEngineerCode(existing.engineerCode) && normalizeStaffRole(existing.staffRole)) {
+  if (!employeeNeedsCodeLink(existing)) {
     return existing;
   }
 
@@ -383,7 +391,7 @@ export async function linkEmployeeEngineerCode({ staffRole, engineerCode, produc
       ? productLine || existing.productLine
       : EMPLOYEE_PRODUCT_LINE.MX;
 
-  const bind = await assertCodeBindable({
+  const bind = await assertStaffBindable({
     engineerCode,
     staffRole,
     productLine: line,
